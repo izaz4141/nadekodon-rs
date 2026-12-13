@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:simple_icons/simple_icons.dart';
 
 import 'package:nadekodon/ui/widgets/components/dir_choose.dart';
 
@@ -54,7 +54,7 @@ class QueryView extends StatelessWidget {
               children: [
                 if (onBrowseTorrent != null)
                   IconButton(
-                    icon: const FaIcon(FontAwesomeIcons.magnet),
+                    icon: const Icon(SimpleIcons.qbittorrent),
                     tooltip: "Open .torrent file",
                     onPressed: onBrowseTorrent,
                   ),

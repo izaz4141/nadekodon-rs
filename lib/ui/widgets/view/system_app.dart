@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nadeko_ui/nadeko_ui.dart' show AppSnackBar, AppTheme, SnackType;
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:simple_icons/simple_icons.dart';
 
 import 'package:nadekodon/ui/pages/logs_page.dart';
 import 'package:nadekodon/ui/pages/licenses_page.dart';
@@ -146,8 +146,8 @@ class _SystemAppState extends State<SystemApp> {
               ),
               child: Column(
                 children: [
-                  FaIcon(
-                    FontAwesomeIcons.github,
+                  Icon(
+                    SimpleIcons.github,
                     size: AppTheme.iconLG * AppTheme.iconScale(context),
                   ),
                   Text('GitHub', style: textTheme.bodyMedium),
