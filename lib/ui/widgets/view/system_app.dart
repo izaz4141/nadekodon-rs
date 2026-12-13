@@ -1,9 +1,8 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppSnackBar, AppTheme, SnackType;
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
-import 'package:nadekodon/ui/theme/app_theme.dart';
-import 'package:nadekodon/ui/widgets/app_snackbar.dart';
 import 'package:nadekodon/ui/pages/logs_page.dart';
 import 'package:nadekodon/ui/pages/licenses_page.dart';
 import 'package:nadekodon/ui/widgets/dialog/app_update.dart';

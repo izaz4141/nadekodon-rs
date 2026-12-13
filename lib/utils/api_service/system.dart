@@ -1,6 +1,6 @@
-import 'dart:convert';
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 
-import 'package:nadekodon/utils/logger.dart';
+import 'dart:convert';
 
 import 'http_client.dart';
 
@@ -14,7 +14,7 @@ mixin SystemHttpApi {
         return jsonDecode(response.body) as Map<String, dynamic>;
       }
     } catch (e) {
-      log("Error getting settings: $e", isError: true);
+      log("Error getting settings: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -27,7 +27,7 @@ mixin SystemHttpApi {
       );
       return response.statusCode == 200;
     } catch (e) {
-      log("Error saving settings: $e", isError: true);
+      log("Error saving settings: $e", level: LogLevel.error);
       return false;
     }
   }
@@ -40,11 +40,11 @@ mixin SystemHttpApi {
       }
       log(
         'Server restart failed: ${response.statusCode} ${response.body}',
-        isError: true,
+        level: LogLevel.error,
       );
       return false;
     } catch (e) {
-      log("Server restart failed: $e", isError: true);
+      log("Server restart failed: $e", level: LogLevel.error);
       return false;
     }
   }

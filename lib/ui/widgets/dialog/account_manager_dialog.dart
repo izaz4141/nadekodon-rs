@@ -1,11 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:flutter/foundation.dart';
 import 'package:nadekodon/models/account.dart';
 import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/platform_service.dart';
 import 'package:nadekodon/ui/widgets/dialog/add_account_dialog.dart';
+
 // ignore: unused_import
-import 'package:nadekodon/ui/theme/app_theme.dart';
 
 class AccountManagerDialog extends StatelessWidget {
   const AccountManagerDialog({super.key});

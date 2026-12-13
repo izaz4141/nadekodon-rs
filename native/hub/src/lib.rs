@@ -28,6 +28,10 @@ async fn main() {
     let shutdown_signal = std::sync::Arc::new(tokio::sync::Notify::new());
     let db_done_signal = std::sync::Arc::new(tokio::sync::Notify::new());
 
+    if let Err(error) = cutils::config::init_defaults() {
+        panic!("install config defaults: {error}");
+    }
+
     let rclient = cutils::url::build_browser_client().await;
 
     let settings = DMSettings {

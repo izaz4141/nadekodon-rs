@@ -1,13 +1,13 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
-import 'package:window_manager/window_manager.dart';
 import 'package:file_share_intent/file_share_intent.dart';
 import 'package:app_links/app_links.dart';
-import 'package:nadekodon/utils/logger.dart';
-
 import 'package:nadekodon/utils/settings.dart';
+import 'package:nadekodon/utils/window_service.dart';
 
 class PlatformService {
   static final PlatformService _instance = PlatformService._internal();
@@ -40,54 +40,7 @@ class PlatformService {
       return;
     }
 
-    try {
-      await windowManager.show();
-      await windowManager.restore();
-      await windowManager.focus();
-      await windowManager.setAlwaysOnTop(true);
-      await windowManager.setAlwaysOnTop(false);
-    } catch (e) {
-      log('Failed to focus window: $e', isError: true);
-    }
-  }
-
-  Future<void> initWindow({
-    required WindowListener listener,
-    required VoidCallback onReady,
-  }) async {
-    if (kIsWeb || !isDesktop) return;
-
-    await windowManager.ensureInitialized();
-    await windowManager.setPreventClose(true);
-    const windowOptions = WindowOptions(
-      size: Size(975, 570),
-      center: true,
-      titleBarStyle: TitleBarStyle.hidden,
-      windowButtonVisibility: false,
-    );
-
-    windowManager.addListener(listener);
-    windowManager.waitUntilReadyToShow(windowOptions, onReady);
-  }
-
-  Future<void> startDragging() async {
-    if (kIsWeb || !isDesktop) return;
-    await windowManager.startDragging();
-  }
-
-  Future<bool> isMaximized() async {
-    if (kIsWeb || !isDesktop) return false;
-    return await windowManager.isMaximized();
-  }
-
-  Future<void> maximize() async {
-    if (kIsWeb || !isDesktop) return;
-    await windowManager.maximize();
-  }
-
-  Future<void> unmaximize() async {
-    if (kIsWeb || !isDesktop) return;
-    await windowManager.unmaximize();
+    WindowService.instance.focusWindow();
   }
 
   void _initFileShareIntent(
@@ -105,10 +58,10 @@ class PlatformService {
           .getMediaStream()
           .listen(
             onMediaReceived,
-            onError: (err) => log('Intent error: $err', isError: true),
+            onError: (err) => log('Intent error: $err', level: LogLevel.error),
           );
     } catch (e) {
-      log('Failed to init FileShareIntent: $e', isError: true);
+      log('Failed to init FileShareIntent: $e', level: LogLevel.error);
     }
   }
 
@@ -117,11 +70,6 @@ class PlatformService {
     _linkSubscription = appLinks.uriLinkStream.listen((uri) {
       onUrlReceived(uri.toString());
     });
-  }
-
-  Future<void> hideWindow() async {
-    if (kIsWeb || !isDesktop) return;
-    await windowManager.hide();
   }
 
   static bool get isDesktop =>

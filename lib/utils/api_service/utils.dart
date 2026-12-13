@@ -1,6 +1,7 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:convert';
 
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 
 import 'http_client.dart';
@@ -44,7 +45,7 @@ mixin UtilsHttpApi {
         );
       }
     } catch (e) {
-      log("Error querying URL: $e", isError: true);
+      log("Error querying URL: $e", level: LogLevel.error);
     }
     return UrlQueryOutput(
       id: id ?? newSignalId(),
@@ -155,7 +156,7 @@ mixin UtilsHttpApi {
         );
       }
     } catch (e) {
-      log("Error querying YTDL: $e", isError: true);
+      log("Error querying YTDL: $e", level: LogLevel.error);
     }
     return YtdlQueryOutput(
       id: id ?? newSignalId(),

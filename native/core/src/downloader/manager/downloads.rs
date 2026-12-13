@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::utils::logger;
 use crate::utils::types::{DownloadInfo, DownloadState, DownloadType};
+use nadeko_core::metrics::{DownloadOperationOutcome, record_download_operation};
 
 use crate::downloader::manager::DownloadManager;
 use crate::downloader::worker::DownloadWorker;
@@ -44,13 +45,14 @@ impl DownloadManager {
         category: Option<String>,
     ) -> Result<Uuid> {
         if dest.components().any(|c| matches!(c, Component::ParentDir)) {
+            record_download_operation("internal", "add", DownloadOperationOutcome::Error);
             return Err(anyhow::anyhow!(
                 "Path traversal is not allowed in destination"
             ));
         }
 
         let id = Uuid::new_v4();
-        let worker = DownloadWorker::new(
+        let worker = match DownloadWorker::new(
             id,
             self.client.clone(),
             self.settings.clone(),
@@ -65,10 +67,17 @@ impl DownloadManager {
             std::sync::Arc::downgrade(self),
         )
         .await
-        .map_err(|e| anyhow::anyhow!("{}", e))?;
+        {
+            Ok(worker) => worker,
+            Err(e) => {
+                record_download_operation("internal", "add", DownloadOperationOutcome::Error);
+                return Err(anyhow::anyhow!("{}", e));
+            }
+        };
         self.workers.lock().await.insert(id, worker);
         self.persist(id).await;
         self.process_queue().await;
+        record_download_operation("internal", "add", DownloadOperationOutcome::Success);
         Ok(id)
     }
 

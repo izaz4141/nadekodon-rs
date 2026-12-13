@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:flutter/foundation.dart';
 
 import 'package:nadekodon/utils/platform_service.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
+import 'package:nadekodon/utils/window_service.dart';
 import 'package:nadekodon/ui/widgets/window_controls.dart';
 import 'package:nadekodon/ui/widgets/app_drawer.dart';
 import 'package:nadekodon/ui/pages/system_page.dart';
@@ -80,13 +81,14 @@ class HomePage extends StatelessWidget {
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
                   onPanStart: (details) {
-                    PlatformService().startDragging();
+                    WindowService.instance.startDragging();
                   },
                   onDoubleTap: () async {
-                    if (await PlatformService().isMaximized()) {
-                      await PlatformService().unmaximize();
+                    final window = WindowService.instance.window();
+                    if (window?.isMaximized ?? false) {
+                      WindowService.instance.unmaximize();
                     } else {
-                      await PlatformService().maximize();
+                      WindowService.instance.maximize();
                     }
                   },
                 ),

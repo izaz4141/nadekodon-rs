@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppSnackBar, AppTheme, SnackType;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:nadekodon/ui/widgets/app_snackbar.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 
 class UpdateUrlDialog extends StatefulWidget {

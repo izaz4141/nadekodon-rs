@@ -1,5 +1,5 @@
 import 'package:ffmpeg_kit_flutter_new_min_gpl/ffmpeg_kit.dart';
-import 'package:nadekodon/utils/logger.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 import 'package:nadekodon/src/bindings/bindings.dart';
 
 class FfmpegService {
@@ -19,7 +19,7 @@ class FfmpegService {
         final success = returnCode != null && returnCode.isValueSuccess();
 
         if (!success) {
-          log('FFmpeg request $id failed: $logs', isError: true);
+          log('FFmpeg request $id failed: $logs', level: LogLevel.error);
         }
 
         FfmpegResult(
@@ -28,7 +28,7 @@ class FfmpegService {
           log: logs ?? '',
         ).sendSignalToRust();
       } catch (e) {
-        log('Error executing FFmpeg request $id: $e', isError: true);
+        log('Error executing FFmpeg request $id: $e', level: LogLevel.error);
         FfmpegResult(
           id: id,
           success: false,

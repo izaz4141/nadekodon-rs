@@ -8,6 +8,12 @@ name = "nadekodon-server"
 path = "src/main.rs"
 
 [dependencies]
+nadeko-server = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.3" }
+init-tracing-opentelemetry = { version = "0.44.0", default-features = false, features = ["tracing_subscriber_ext", "tls-ring"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["metrics", "http-proto", "grpc-tonic", "reqwest-blocking-client"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter"] }
+axum-tracing-opentelemetry = "0.42.1"
 axum = { version = "0.8.8", features = ["multipart"] }
 axum-extra = { version = "0.12.5", features = ["cookie", "typed-header"] }
 tokio = { version = "1.50.0", features = ["full"] }
@@ -20,6 +26,7 @@ reqwest = { version = "0.12.23", features = ["json"] }
 librqbit = "8.1.1"
 percent-encoding = "2.3.2"
 multer = "3.1.0"
+nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.3" }
 nadekodon-core = { path = "../core" }
 mime = "0.3.17"
 futures-util = "0.3.32"
@@ -28,9 +35,7 @@ zip = { version = "7.2.0", default-features = false, features = ["deflate"] }
 walkdir = "2.5.0"
 tempfile = "3.24.0"
 tokio-util = { version = "0.7.18", features = ["io-util"] }
-tower_governor = { version = "0.8.0", features = ["axum", "tracing"], default-features = false }
 subtle = "2.6.1"
-governor = "0.10.4"
 time = "0.3.47"
 utoipa = { version = "5.4.0", features = ["macros", "axum_extras"] }
 utoipa-swagger-ui = { version = "9.0.2", features = ["axum"] }

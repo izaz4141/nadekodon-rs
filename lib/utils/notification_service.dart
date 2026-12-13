@@ -3,14 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 import 'dart:isolate';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 import 'package:nadekodon/utils/settings.dart';
+import 'package:nadekodon/utils/window_service.dart';
 // ignore: implementation_imports
 import 'package:flutter_local_notifications_linux/src/model/hint.dart';
-import 'package:window_manager/window_manager.dart';
 
 @pragma('vm:entry-point')
 Future<void> notificationTapBackground(NotificationResponse details) async {
@@ -79,9 +80,7 @@ Future<void> _handleAction(String? actionId, String? payload) async {
 Future<void> _bringAppToForeground() async {
   if (kIsWeb) return;
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-    await windowManager.show();
-    await windowManager.restore();
-    await windowManager.focus();
+    WindowService.instance.focusWindow();
   }
 }
 
@@ -292,9 +291,8 @@ class NotificationService {
   Future<void> _checkFinalStatus(String id) async {
     DownloadDetails? item;
     try {
-      item = await BridgeService.getDownloadDetails(
-        id,
-      ).timeout(const Duration(seconds: 5));
+      item = await BridgeService.getDownloadDetails(id)
+          .timeout(const Duration(seconds: 5));
     } catch (_) {
       // Ignore timeouts/errors; no final-status notification then.
       return;

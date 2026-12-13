@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:nadekodon/ui/app.dart';
 import 'package:nadekodon/utils/app_lifecycle.dart';
@@ -10,8 +10,8 @@ import 'package:nadekodon/utils/cli_args.dart';
 import 'package:nadekodon/utils/file_association_service.dart';
 import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/io_service.dart';
-import 'package:nadekodon/utils/log_service.dart';
-import 'package:nadekodon/utils/logger.dart';
+import 'package:nadeko_ui/nadeko_ui.dart'
+    show LogLevel, LogService, log, logLevelFromString;
 import 'package:nadekodon/utils/notification_service.dart';
 import 'package:nadekodon/utils/platform_service.dart';
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
@@ -19,10 +19,8 @@ import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/single_instance.dart';
 import 'package:nadekodon/utils/system_service.dart';
 import 'package:nadekodon/utils/updater.dart';
+import 'package:nadekodon/utils/window_service.dart';
 import 'package:rinf/rinf.dart';
-import 'package:window_manager/window_manager.dart';
-
-final _windowListener = _WindowListener();
 
 /// [args] is the command line the engine handed us. The Flutter engine never
 /// populates `Platform.executableArguments`, so this is the only way to see
@@ -42,9 +40,9 @@ Future<void> main(List<String> args) async {
       String? startupTarget;
 
       if (!kIsWeb) {
-        await LogService.init();
+        await LogService.init(io: IOServiceFactory.create());
         await initializeRust(assignRustSignal);
-        initRustSignalLogger();
+        _initRustSignalLogger();
 
         // Cli args handler
         final io = IOServiceFactory.create();
@@ -57,7 +55,7 @@ Future<void> main(List<String> args) async {
       if (PlatformService.isDesktop) {
         await SingleInstance.init(
           onFocus: () async {
-            await PlatformService().focusWindow();
+            WindowService.instance.focusWindow();
           },
           onOpen: (target) async {
             OpenTargetService.instance.deliver(target);
@@ -93,10 +91,9 @@ Future<void> main(List<String> args) async {
       }
 
       if (PlatformService.isDesktop) {
-        await PlatformService().initWindow(
-          listener: _windowListener,
+        await WindowService.instance.initWindow(
           onReady: () async {
-            await PlatformService().focusWindow();
+            WindowService.instance.focusWindow();
           },
         );
 
@@ -116,8 +113,8 @@ Future<void> main(List<String> args) async {
       runApp(const NadekoDon());
     },
     (error, stack) {
-      log('Error: $error', isError: true);
-      log('Stack: $stack', isError: true);
+      log('Error: $error', level: LogLevel.error);
+      log('Stack: $stack', level: LogLevel.error);
     },
     zoneSpecification: ZoneSpecification(
       print: (Zone self, ZoneDelegate parent, Zone zone, String line) {
@@ -136,19 +133,12 @@ Future<void> _registerFileAssociation() async {
     if (service.isRegistered()) return;
     await service.register();
   } catch (e) {
-    log('Could not register the file association: $e', isError: true);
+    log('Could not register the file association: $e', level: LogLevel.error);
   }
 }
 
-class _WindowListener extends WindowListener {
-  @override
-  void onWindowClose() async {
-    if (SettingsManager.retreatToTray.value) {
-      if (PlatformService.isDesktop) {
-        await PlatformService().hideWindow();
-      }
-    } else {
-      await closeApp();
-    }
-  }
+void _initRustSignalLogger() {
+  BridgeService.rustLogMessages.listen((message) {
+    log(message.message, level: logLevelFromString(message.level));
+  });
 }

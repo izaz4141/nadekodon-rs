@@ -116,12 +116,18 @@ docker compose up -d
 | --- | --- | --- |
 | `TZ` | `UTC` | Container timezone. See the [list of tz database time zones](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). |
 | `NADEKO_HOME` | `/home/nadeko` | Base data folder for downloads and config. |
+| `NADEKO_SERVER_HOST` | `127.0.0.1` | Address the API server binds to. |
 | `NADEKO_SERVER_PORT` | `8080` | Internal API server port (inside the container). |
 | `NADEKO_SERVER_API_KEY` | – | API authentication key (required). **Change in production.** |
 | `NADEKO_SERVER_MASTER_KEY` | – | 64-character hex-encoded master key (required). Generate with `openssl rand -hex 32`. **Change in production.** |
 | `NADEKO_USERNAME` | `admin` | Web UI login username. **Change in production.** |
 | `NADEKO_PASSWORD` | `admin` | Web UI login password. **Change in production.** |
 | `NADEKO_LOG_LEVEL` | `warn` | Minimum log level to output. One of `debug`, `info`, `warn`, or `error`. Logs below this level are suppressed. |
+| `NADEKO_TRUSTED_PROXY` | loopback only | Comma-separated proxy IPs/CIDRs whose forwarding headers are trusted for rate limiting. |
+| `NADEKO_FORWARDED_HEADER` | `auto` | Forwarding header(s) to inspect, `|`-separated (`x-forwarded-for`, `x-real-ip`, `forwarded`). |
+| `NADEKO_OTEL_*` | – | Mirrors `OTEL_*` (for example `NADEKO_OTEL_EXPORTER_OTLP_ENDPOINT`); set `NADEKO_OTEL_SDK_DISABLED=true` to disable telemetry. |
+
+The server reads and writes `<NADEKO_HOME>/config/config.toml`. Existing `config.json` files under `<NADEKO_HOME>` are imported once and kept as `config.json.bak`. In the desktop app the master key lives in `<NADEKO_HOME>/config/master.key`; the standalone server takes it from `NADEKO_SERVER_MASTER_KEY`.
 
 ## Notes
 

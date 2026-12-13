@@ -1,7 +1,7 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 import 'package:nadekodon/src/bindings/bindings.dart';
 import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/io_service.dart';
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/settings.dart';
 
 import 'signal_helper.dart';
@@ -50,10 +50,10 @@ mixin AuthRinfApi {
       await ioService.setPermissions(masterKeyPath, '0600');
       SettingsManager.serverApiKey.value = signal.decryptedApiKey;
       SettingsManager.encryptedServerApiKey.value = signal.encryptedApiKey;
-      // Rust persists the key in config.json.
+      // Rust persists the key in the config document.
       return true;
     } catch (e) {
-      log("Regenerate API key error: $e", isError: true);
+      log("Regenerate API key error: $e", level: LogLevel.error);
       return false;
     }
   }

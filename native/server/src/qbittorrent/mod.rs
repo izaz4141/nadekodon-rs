@@ -23,7 +23,7 @@ pub use misc::{
 pub use properties::{TorrentsPropertiesQuery, TorrentsPropertiesResponse, torrents_properties};
 
 use crate::security::{create_jwt_response, validate_jwt_token};
-use crate::server::{SharedState, auth_rate_limit_config};
+use crate::server::SharedState;
 use axum::{
     Form, Router,
     extract::State,
@@ -32,16 +32,15 @@ use axum::{
     routing::{get, post},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
-use nadekodon_core::utils::security;
+use nadeko_core::security;
 use serde::Deserialize;
 use time::Duration;
-use tower_governor::GovernorLayer;
 use utoipa::ToSchema;
 
 pub fn get_router(state: SharedState) -> Router<SharedState> {
     let login_router = Router::new()
         .route("/auth/login", post(auth_login))
-        .layer(GovernorLayer::new(auth_rate_limit_config()));
+        .layer(state.rate_limiters.auth_layer());
 
     let auth_router = Router::new()
         .route("/app/version", get(app_version))
@@ -90,14 +89,14 @@ pub async fn auth_login(
     if auth.username == *current_username
         && security::validate_password(&current_hash, &auth.password).unwrap_or(false)
     {
-        let jwt_response = match create_jwt_response(&state, &auth.username).await {
+        let jwt_response = match create_jwt_response(&state, &auth.username) {
             Ok(resp) => resp,
             Err(_) => {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to create token")
                     .into_response();
             }
         };
-        let cookie = Cookie::build(("SID", jwt_response.access_token))
+        let cookie = Cookie::build(("SID", jwt_response.access_token.into_inner()))
             .path("/")
             .secure(true)
             .http_only(true)
@@ -118,7 +117,7 @@ async fn auth_middleware(
 ) -> impl IntoResponse {
     if let Some(cookie) = jar.get("SID") {
         let token = cookie.value();
-        match validate_jwt_token(&state, token).await {
+        match validate_jwt_token(&state, token) {
             Ok(_) => return next.run(req).await,
             Err(_) => return StatusCode::FORBIDDEN.into_response(),
         }

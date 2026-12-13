@@ -1,23 +1,35 @@
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use nadeko_core::master_key::KeyBytes;
 use serde_json::Value;
 use tokio::sync::{Notify, RwLock};
 
 use crate::downloader::manager::DownloadManager;
-use crate::utils::config::{self, AppConfig};
+use crate::utils::config;
 use crate::utils::database::DatabaseManager;
 use crate::utils::logger;
 use crate::utils::types::DMSettings;
+use nadeko_core::config::{
+    AppConfig, config_file_mtime, is_unusable_config, readonly_default_config,
+};
+
+/// Locks a mutex, ignoring poisoning so a panic elsewhere cannot take the
+/// config down with it.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(Clone)]
 pub struct AppContext {
     dm: Arc<RwLock<Option<Arc<DownloadManager>>>>,
     db: Arc<RwLock<Option<Arc<DatabaseManager>>>>,
     config: Arc<RwLock<Option<Arc<AppConfig>>>>,
-    master_key: Arc<RwLock<String>>,
+    master_key: Arc<Mutex<String>>,
     pub shutdown_signal: Arc<Notify>,
 }
 
@@ -40,7 +52,7 @@ impl AppContext {
             dm: Arc::new(RwLock::new(None)),
             db: Arc::new(RwLock::new(None)),
             config: Arc::new(RwLock::new(None)),
-            master_key: Arc::new(RwLock::new(String::new())),
+            master_key: Arc::new(Mutex::new(String::new())),
             shutdown_signal,
         });
 
@@ -62,21 +74,36 @@ impl AppContext {
     }
 
     pub async fn db(&self) -> Arc<DatabaseManager> {
-        self.db
-            .read()
+        self.try_db()
             .await
-            .as_ref()
             .expect("DatabaseManager not initialized")
-            .clone()
+    }
+
+    /// Database handle when [`Self::init_database`] has completed.
+    pub async fn try_db(&self) -> Option<Arc<DatabaseManager>> {
+        self.db.read().await.clone()
     }
 
     /// Sets the master key for config secrets. Call before [`Self::init_config`].
-    pub async fn set_master_key(&self, master_key: String) {
-        *self.master_key.write().await = master_key;
+    pub fn set_master_key(&self, master_key: String) -> anyhow::Result<()> {
+        crate::utils::master_key::key_bytes(&master_key)?;
+        *lock(&self.master_key) = master_key;
+        Ok(())
     }
 
-    pub async fn master_key(&self) -> String {
-        self.master_key.read().await.clone()
+    /// The configured master key as hex, or an empty string when unset.
+    pub fn master_key_hex(&self) -> String {
+        lock(&self.master_key).clone()
+    }
+
+    /// Builds the key used for secrets and JWTs, failing when it is unset or
+    /// invalid.
+    pub fn master_key_bytes(&self) -> anyhow::Result<KeyBytes> {
+        let hex_key = lock(&self.master_key);
+        if hex_key.trim().is_empty() {
+            anyhow::bail!("Master key is not set");
+        }
+        Ok(crate::utils::master_key::key_bytes(&hex_key)?)
     }
 
     /// Whether [`AppContext::init_config`] has already loaded a config.
@@ -87,8 +114,8 @@ impl AppContext {
     /// Loads the config at `path`, bootstrapping defaults when missing.
     /// Returns `true` on first-run bootstrap.
     pub async fn init_config(&self, path: String) -> anyhow::Result<bool> {
-        let (app_config, is_first_run) =
-            config::load_or_bootstrap(path, self.master_key().await).await?;
+        let key = self.master_key_bytes().ok();
+        let (app_config, is_first_run) = config::load_or_bootstrap(path, key.as_ref()).await?;
         *self.config.write().await = Some(app_config);
         Ok(is_first_run)
     }
@@ -101,34 +128,48 @@ impl AppContext {
             .await
             .clone()
             .unwrap_or_else(|| panic!("No config loaded; call init_config first"));
+        let current_path = current.path.clone();
+        let current_mtime = current.mtime;
 
-        let need_reload = match tokio::fs::metadata(&current.path).await {
-            Ok(meta) => meta
-                .modified()
-                .ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() > current.mtime)
-                .unwrap_or(false),
-            Err(_) => false,
+        let observed_mtime = config_file_mtime(&current_path).await;
+
+        let need_reload = match observed_mtime {
+            Some(mtime) => mtime != current_mtime,
+            None => {
+                // The rejected file is gone; forget the cached rejection so a
+                // file that reappears is loaded again.
+                if !current.writable && current_mtime != 0 {
+                    let refreshed =
+                        readonly_default_config(current_path.to_string_lossy().into_owned(), 0);
+                    *self.config.write().await = Some(refreshed.clone());
+                    return refreshed;
+                }
+                false
+            }
         };
         if !need_reload {
             return current;
         }
 
         let mut write = self.config.write().await;
-        match config::load_config(
-            current.path.to_string_lossy().into_owned(),
-            self.master_key().await,
-        )
-        .await
-        {
+        let key = self.master_key_bytes().ok();
+        match config::load_config(current_path.to_string_lossy().into_owned(), key.as_ref()).await {
             Ok(new_config) => {
                 *write = Some(new_config.clone());
                 new_config
             }
             Err(e) => {
                 logger::error(&format!("Failed to reload config: {}", e));
-                current
+                if is_unusable_config(&e) {
+                    let rejected = readonly_default_config(
+                        current_path.to_string_lossy().into_owned(),
+                        observed_mtime.unwrap_or(0),
+                    );
+                    *write = Some(rejected.clone());
+                    rejected
+                } else {
+                    current
+                }
             }
         }
     }
@@ -136,19 +177,23 @@ impl AppContext {
     /// Persists `settings`: encrypts secrets, writes atomically, refreshes
     /// the in-memory copy.
     pub async fn save_config(&self, settings: &Value) -> anyhow::Result<()> {
-        let path = self
+        let current = self
             .config
             .read()
             .await
-            .as_ref()
-            .map(|c| c.path.clone())
+            .clone()
             .ok_or_else(|| anyhow::anyhow!("Config not initialized"))?;
 
-        config::save_config(&path, settings, &self.master_key().await).await?;
+        if !current.writable {
+            logger::warn("Config is read-only; skipping save");
+            return Ok(());
+        }
+
+        let key = self.master_key_bytes()?;
+        config::save_config(&current.path, settings, &key).await?;
 
         let new_config =
-            config::load_config(path.to_string_lossy().into_owned(), self.master_key().await)
-                .await?;
+            config::load_config(current.path.to_string_lossy().into_owned(), Some(&key)).await?;
         *self.config.write().await = Some(new_config);
         Ok(())
     }

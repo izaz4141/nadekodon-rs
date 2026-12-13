@@ -1,0 +1,176 @@
+version = 1
+
+# Nadek's settings manifest. Keys stay flat so the existing Dart contract can
+# read and write the same names; the engine flattens array item tables to
+# `path[]`, e.g. `accounts[].api_key`.
+
+[settings.retreat_to_tray]
+type = "bool"
+default = true
+scope = "device"
+
+[settings.download_folder]
+type = "string"
+default = ""
+scope = "global"
+
+[settings.server_host]
+type = "string"
+default = "127.0.0.1"
+scope = "global"
+
+[settings.server_port]
+type = "int"
+default = 8080
+scope = "global"
+min = 1
+max = 65535
+
+[settings.server_api_key]
+type = "string"
+default = ""
+scope = "global"
+secret = true
+
+[settings.username]
+type = "string"
+default = "admin"
+scope = "global"
+
+[settings.password]
+type = "string"
+default = "admin"
+scope = "global"
+
+[settings.speed_limit]
+type = "number"
+default = 0.0
+scope = "global"
+
+[settings.speed_mode]
+type = "int"
+default = 0
+scope = "global"
+
+[settings.speed_schedule]
+type = "array"
+item = "schedule_rule"
+default = []
+scope = "global"
+
+[settings.speed_schedule.items.start_hour]
+type = "int"
+default = 0
+scope = "global"
+
+[settings.speed_schedule.items.start_minute]
+type = "int"
+default = 0
+scope = "global"
+
+[settings.speed_schedule.items.end_hour]
+type = "int"
+default = 0
+scope = "global"
+
+[settings.speed_schedule.items.end_minute]
+type = "int"
+default = 0
+scope = "global"
+
+[settings.speed_schedule.items.speed_limit]
+type = "number"
+default = 0.0
+scope = "global"
+
+[settings.download_threads]
+type = "int"
+default = 8
+scope = "global"
+
+[settings.concurrency_limit]
+type = "int"
+default = 3
+scope = "global"
+
+[settings.download_timeout]
+type = "int"
+default = 30
+scope = "global"
+
+[settings.download_retries]
+type = "int"
+default = 5
+scope = "global"
+
+[settings.seeding_ratio]
+type = "number"
+default = 1.0
+scope = "global"
+
+[settings.seeding_time]
+type = "int"
+default = 30
+scope = "global"
+
+[settings.stalled_time]
+type = "int"
+default = 30
+scope = "global"
+
+[settings.theme_mode]
+type = "int"
+default = 0
+scope = "device"
+
+[settings.use_dynamic_color]
+type = "bool"
+default = true
+scope = "device"
+
+[settings.custom_color]
+type = "int"
+default = 4294918273
+scope = "device"
+
+[settings.check_nightly]
+type = "bool"
+default = false
+scope = "device"
+
+[settings.require_login]
+type = "bool"
+default = false
+scope = "global"
+
+[settings.accounts]
+type = "array"
+item = "account"
+default = []
+scope = "device"
+
+[settings.accounts.items.host]
+type = "string"
+default = "127.0.0.1"
+scope = "device"
+
+[settings.accounts.items.port]
+type = "int"
+default = 8080
+scope = "device"
+
+[settings.accounts.items.api_key]
+type = "string"
+default = ""
+scope = "device"
+secret = true
+
+[settings.accounts.items.username]
+type = "string"
+default = "admin"
+scope = "device"
+
+[settings.accounts.items.label]
+type = "string"
+default = ""
+scope = "device"

@@ -7,26 +7,63 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 extern crate nadekodon_core as ncore;
+use nadeko_core::security;
 use ncore::app_context::AppContext;
-use ncore::utils::{config, logger, security, types::DMSettings};
+use ncore::utils::{config, logger, types::DMSettings};
 
+use nadekodon_server::observability;
 use nadekodon_server::server;
 use nadekodon_server::server::{
     DEFAULT_PASSWORD, DEFAULT_USERNAME, nadeko_home, normalize_secret, resolve_password,
     resolve_username,
 };
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    if let Err(e) = config::init_defaults() {
+        logger::error(&format!("Failed to install the config schema: {:?}", e));
+        std::process::exit(1);
+    }
+    ncore::utils::metrics::configure();
+    observability::configure();
+    observability::apply_env_aliases();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to build Tokio runtime");
+
+    runtime.block_on(async {
+        let (guard, tracing_ready) = observability::init();
+        if tracing_ready {
+            logger::enable_tracing();
+        }
+        let meter_provider = observability::init_metrics();
+
+        run().await;
+
+        drop(guard);
+        drop(meter_provider);
+    });
+}
+
+async fn run() {
     logger::debug("Initializing Nadeko~don Server...");
 
     let config_path = server::get_config_path();
     let master_key =
         std::env::var("NADEKO_SERVER_MASTER_KEY").expect("NADEKO_SERVER_MASTER_KEY is not set");
 
+    let key = match ncore::utils::master_key::key_bytes(&master_key) {
+        Ok(key) => key,
+        Err(e) => {
+            logger::error(&format!("Invalid NADEKO_SERVER_MASTER_KEY: {e}"));
+            return;
+        }
+    };
+
     // Bootstrap the config first: DM settings below derive from it.
     logger::debug(&format!("Loading config from {}", config_path));
-    let preloaded = match config::load_or_bootstrap(config_path.clone(), master_key.clone()).await {
+    let preloaded = match config::load_or_bootstrap(config_path.clone(), Some(&key)).await {
         Ok((cfg, true)) => {
             logger::info("No config found, created a default one");
             cfg
@@ -130,7 +167,10 @@ async fn main() {
 
     logger::debug("Creating app context...");
     let context = AppContext::new(client, settings, shutdown_signal).await;
-    context.set_master_key(master_key).await;
+    if let Err(e) = context.set_master_key(master_key) {
+        logger::error(&format!("Invalid NADEKO_SERVER_MASTER_KEY: {e}"));
+        return;
+    }
     logger::debug("App context created, initializing config...");
     if let Err(e) = context.init_config(config_path).await {
         logger::error(&format!("Failed to initialize the config: {:?}", e));
@@ -191,17 +231,20 @@ async fn main() {
         Err(e) => logger::error(&format!("Failed to save the config: {:?}", e)),
     }
 
-    let state = Arc::new(server::AppState {
-        api_key: Arc::new(RwLock::new(api_key)),
-        username: Arc::new(RwLock::new(username)),
-        password: Arc::new(RwLock::new(password)),
+    let api_key = Arc::new(RwLock::new(api_key));
+    let username = Arc::new(RwLock::new(username));
+    let password = Arc::new(RwLock::new(password));
+
+    let state = server::AppState::new(
         context,
-        restart_signal: Arc::new(tokio::sync::Notify::new()),
-        shutdown_signal: Arc::new(tokio::sync::Notify::new()),
-        restart_requested: Arc::new(AtomicBool::new(false)),
-        shutdown_requested: Arc::new(AtomicBool::new(false)),
-        version: Arc::new(RwLock::new(None)),
-    });
+        api_key,
+        username,
+        password,
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
 
     let state_clone = state.clone();
     tokio::spawn(async move {

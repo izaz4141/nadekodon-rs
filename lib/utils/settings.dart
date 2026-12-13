@@ -1,11 +1,12 @@
 import 'dart:async';
-import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 import 'package:flutter/services.dart';
+import 'package:toml/toml.dart';
 
 import 'package:nadekodon/utils/platform_service.dart';
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/speed_scheduler.dart';
 import 'package:nadekodon/utils/io_service.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
@@ -15,6 +16,7 @@ import 'package:nadekodon/models/account.dart';
 
 class SettingsManager {
   static const String masterKeyFile = 'master.key';
+  static const String schemaAsset = 'assets/docs/settings_schema.toml';
   static late IOService _ioService;
   static late String configPath;
   static bool isFirstRun = false;
@@ -73,20 +75,30 @@ class SettingsManager {
   /// so listeners never observe a half-updated endpoint/credential pair.
   static Listenable get authChanges => _authChanges;
 
-  static Future<void> _loadDefaults() async {
+  static Future<void> loadDefaults() async {
     try {
-      final String response = await rootBundle.loadString(
-        'assets/docs/default.json',
-      );
-      defaults = json.decode(response);
+      final raw = TomlDocument.parse(await rootBundle.loadString(schemaAsset))
+          .toMap();
+      final settings = raw['settings'];
+      if (settings is Map<String, dynamic>) {
+        defaults = {
+          for (final entry in settings.entries)
+            if (entry.value is Map &&
+                (entry.value as Map).containsKey('default'))
+              entry.key: (entry.value as Map)['default'],
+        };
+      }
     } catch (e) {
-      log('Error loading default settings asset: $e', isError: true);
+      log('Error loading settings schema asset: $e', level: LogLevel.error);
     }
   }
 
+  /// Returns the manifest default for a flat settings key.
+  static dynamic defaultFor(String key) => defaults[key];
+
   static Future<void> init() async {
     _ioService = IOServiceFactory.create();
-    await _loadDefaults();
+    await loadDefaults();
 
     if (kIsWeb) {
       SpeedScheduler.init();
@@ -113,7 +125,11 @@ class SettingsManager {
       }
     }
 
-    configPath = '$configDir/config.json';
+    configPath = '$configDir/config/config.toml';
+    final legacyExists = await _ioService.fileExists('$configDir/config.json');
+    final configExists = await _ioService.fileExists(configPath);
+    isFirstRun = !configExists && !legacyExists;
+
     final result = await BridgeService.readLocalConfig(configPath);
 
     if (result.settings != null) {
@@ -132,7 +148,7 @@ class SettingsManager {
       await _saveAll();
     } else {
       // Don't overwrite an unreadable config; run on in-memory defaults.
-      log('Failed to read config.json: ${result.error}', isError: true);
+      log('Failed to read config: ${result.error}', level: LogLevel.error);
       await applyDefaultSettings();
     }
 
@@ -285,7 +301,7 @@ class SettingsManager {
     if (PlatformService().isRemote) return await loadFromBackend();
 
     final configDir = await _ioService.getConfigDir();
-    configPath = '$configDir/config.json';
+    configPath = '$configDir/config/config.toml';
     final result = await BridgeService.readLocalConfig(configPath);
     final data = result.settings;
     if (data != null) {
@@ -295,7 +311,7 @@ class SettingsManager {
           data['server_port'] ?? (defaults['server_port'] ?? 8080);
       await _applyFromJson(data);
     } else if (!result.success) {
-      log('Failed to read config.json: ${result.error}', isError: true);
+      log('Failed to read config: ${result.error}', level: LogLevel.error);
     }
   }
 
@@ -307,11 +323,12 @@ class SettingsManager {
     await _persistLocal(await _toJson());
   }
 
-  /// Persists [settings] into config.json via the hub (Rust owns all writes).
+  /// Persists [settings] into the config document via the hub (Rust owns all
+  /// writes).
   static Future<void> _persistLocal(Map<String, dynamic> settings) async {
     final success = await BridgeService.writeLocalConfig(configPath, settings);
     if (!success) {
-      log('Failed to persist settings to config.json', isError: true);
+      log('Failed to persist settings to config', level: LogLevel.error);
     }
   }
 
@@ -462,11 +479,13 @@ class SettingsManager {
   }
 
   static Future<String> getDatabasePath() async {
-    return _ioService.getDatabasePath();
+    final configDir = await _ioService.getConfigDir();
+    return '$configDir/nadekodon.db';
   }
 
   static Future<String> getTorrentPersistencePath() async {
-    return _ioService.getTorrentPersistencePath();
+    final configDir = await _ioService.getConfigDir();
+    return '$configDir/torrent_data';
   }
 
   static Future<String?> decryptKey(String encryptedKey, String masterKey) =>
@@ -491,7 +510,7 @@ class SettingsManager {
       final hashed = await BridgeService.hashPassword(plainText);
       return hashed ?? plainText;
     } catch (e) {
-      log("Hashing error: $e", isError: true);
+      log("Hashing error: $e", level: LogLevel.error);
       return plainText;
     }
   }
@@ -502,7 +521,7 @@ class SettingsManager {
     if (data != null) {
       await _applyFromJson(data);
     } else {
-      log('Failed to load settings from backend', isError: true);
+      log('Failed to load settings from backend', level: LogLevel.error);
     }
   }
 
@@ -516,7 +535,7 @@ class SettingsManager {
     }
     final success = await BridgeService.saveSettings(jsonMap);
     if (!success) {
-      log('Failed to save settings to backend', isError: true);
+      log('Failed to save settings to backend', level: LogLevel.error);
     }
   }
 
@@ -555,7 +574,7 @@ class SettingsManager {
           apiKey = await decryptKey(account.apiKey, masterKey) ?? apiKey;
         }
       } catch (e) {
-        log('Failed to decrypt account API key: $e', isError: true);
+        log('Failed to decrypt account API key: $e', level: LogLevel.error);
       }
       serverApiKey.value = apiKey;
       encryptedServerApiKey.value = account.encryptedApiKey;
@@ -589,7 +608,7 @@ class SettingsManager {
         await _applyFromJson(data);
       } else {
         if (!result.success) {
-          log('Failed to read config.json: ${result.error}', isError: true);
+          log('Failed to read config: ${result.error}', level: LogLevel.error);
         }
         await applyDefaultSettings();
       }

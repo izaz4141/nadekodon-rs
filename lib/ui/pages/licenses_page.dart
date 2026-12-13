@@ -1,11 +1,11 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme, LogLevel, log;
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
-import 'package:nadekodon/utils/logger.dart';
 
 class LicensesPage extends StatefulWidget {
   const LicensesPage({super.key});
@@ -90,7 +90,7 @@ class _LicensesPageState extends State<LicensesPage> {
         _packageLicenses[name]!.add(licenseEntry);
       }
     } catch (e) {
-      log('Failed to load Rust licenses: $e', isError: true);
+      log('Failed to load Rust licenses: $e', level: LogLevel.error);
     }
 
     // Sort packages

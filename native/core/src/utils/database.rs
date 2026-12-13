@@ -372,7 +372,85 @@ impl DatabaseManager {
         .execute(&pool)
         .await?;
 
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS refresh_tokens (
+                token_hash TEXT PRIMARY KEY,
+                subject TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            "#,
+        )
+        .execute(&pool)
+        .await?;
+
         Ok(pool)
+    }
+
+    pub async fn store_refresh_token(
+        &self,
+        token_hash: &str,
+        subject: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM refresh_tokens WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(
+            r#"
+            INSERT INTO refresh_tokens (token_hash, subject, expires_at, created_at)
+            VALUES (?, ?, ?, ?)
+            "#,
+        )
+        .bind(token_hash)
+        .bind(subject)
+        .bind(expires_at)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn load_refresh_token(
+        &self,
+        token_hash: &str,
+        now: i64,
+        extends_to: i64,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            UPDATE refresh_tokens SET expires_at = ?
+            WHERE token_hash = ? AND expires_at > ?
+            RETURNING subject
+            "#,
+        )
+        .bind(extends_to)
+        .bind(token_hash)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn revoke_refresh_token(&self, token_hash: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM refresh_tokens WHERE token_hash = ?")
+            .bind(token_hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn revoke_refresh_tokens_for_subject(
+        &self,
+        subject: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM refresh_tokens WHERE subject = ?")
+            .bind(subject)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Full-row upsert for one download, read under the write gate so a delete
@@ -792,5 +870,94 @@ impl DatabaseManager {
         .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn manager() -> (tempfile::TempDir, Arc<DatabaseManager>) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pool = DatabaseManager::init_db(&dir.path().join("test.db"))
+            .await
+            .expect("init db");
+        let manager = DatabaseManager::new(
+            pool,
+            std::sync::Weak::new(),
+            Arc::new(Notify::new()),
+            Arc::new(Notify::new()),
+        )
+        .await;
+        (dir, manager)
+    }
+
+    #[tokio::test]
+    async fn refresh_tokens_expire_extend_and_revoke() {
+        let (_dir, db) = manager().await;
+        let now = 1_000;
+
+        db.store_refresh_token("expired", "alice", now + 100, now)
+            .await
+            .expect("store");
+        assert_eq!(
+            db.load_refresh_token("expired", now + 101, now + 200)
+                .await
+                .expect("expired"),
+            None
+        );
+
+        db.store_refresh_token("hash", "alice", now + 100, now)
+            .await
+            .expect("store");
+        assert_eq!(
+            db.load_refresh_token("hash", now, now + 1_000)
+                .await
+                .expect("load"),
+            Some("alice".to_string())
+        );
+        assert_eq!(
+            db.load_refresh_token("hash", now + 500, now + 1_000)
+                .await
+                .expect("extended"),
+            Some("alice".to_string())
+        );
+
+        db.revoke_refresh_tokens_for_subject("alice")
+            .await
+            .expect("revoke all");
+        assert_eq!(
+            db.load_refresh_token("hash", now, now + 1_000)
+                .await
+                .expect("revoked"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_token_revoke_removes_only_the_token() {
+        let (_dir, db) = manager().await;
+        let now = 1_000;
+
+        db.store_refresh_token("first", "alice", now + 100, now)
+            .await
+            .expect("store first");
+        db.store_refresh_token("second", "alice", now + 100, now)
+            .await
+            .expect("store second");
+        db.revoke_refresh_token("first").await.expect("revoke");
+
+        assert_eq!(
+            db.load_refresh_token("first", now, now + 100)
+                .await
+                .expect("first"),
+            None
+        );
+        assert_eq!(
+            db.load_refresh_token("second", now, now + 100)
+                .await
+                .expect("second"),
+            Some("alice".to_string())
+        );
     }
 }

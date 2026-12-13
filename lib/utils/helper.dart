@@ -1,12 +1,15 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, isUrl, log;
+
+export 'package:nadeko_ui/nadeko_ui.dart' show formatBytes, isUrl;
+
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 
-import 'package:collection/collection.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/platform_service.dart';
 import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/io_service.dart';
@@ -80,47 +83,6 @@ class DownloadItem {
       (total != null && total! > 0) ? downloaded / total! : 0.0;
 }
 
-String formatBytes(int bytes) {
-  const suffixes = ["B", "KB", "MB", "GB"];
-  double size = bytes.toDouble();
-  int i = 0;
-  while (size >= 1024 && i < suffixes.length - 1) {
-    size /= 1024;
-    i++;
-  }
-  return "${size.toStringAsFixed(1)} ${suffixes[i]}";
-}
-
-String snakeToCamel(String input) {
-  return input.split('_').mapIndexed((i, word) {
-    if (i == 0) return word;
-    return word[0].toUpperCase() + word.substring(1);
-  }).join();
-}
-
-String camelToSnake(String input) {
-  return input
-      .replaceAllMapped(
-        RegExp(r'([a-z0-9])([A-Z])'),
-        (match) => '${match[1]}_${match[2]!.toLowerCase()}',
-      )
-      .toLowerCase();
-}
-
-bool isUrl(String url) {
-  if (url.toLowerCase().startsWith('magnet:?')) return true;
-  final regex = RegExp(
-    r'^(?:http|https)://'
-    r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'
-    r'localhost|'
-    r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'
-    r'(?::\d+)?'
-    r'(?:/?|[/?]\S+)$',
-    caseSensitive: false,
-  );
-  return regex.hasMatch(url);
-}
-
 /// A path on this machine pointing at a `.torrent` file.
 bool isLocalTorrentPath(String input) {
   if (kIsWeb || input.isEmpty) return false;
@@ -158,11 +120,11 @@ Future<ResultType> openFile(String filePath) async {
     }
     final result = await OpenFilex.open(filePath);
     if (result.type != ResultType.done) {
-      log('Error opening file: ${result.message}', isError: true);
+      log('Error opening file: ${result.message}', level: LogLevel.error);
     }
     return result.type;
   } catch (e) {
-    log('Error opening file: $e', isError: true);
+    log('Error opening file: $e', level: LogLevel.error);
     return ResultType.error;
   }
 }
@@ -223,7 +185,10 @@ Future<bool> showInFolder(String filePath) async {
           return true;
         }
       } catch (e) {
-        log('Error launching directory with url_launcher: $e', isError: true);
+        log(
+          'Error launching directory with url_launcher: $e',
+          level: LogLevel.error,
+        );
       }
 
       // If both methods fail, return false
@@ -246,7 +211,7 @@ Future<bool> showInFolder(String filePath) async {
       return result.type == ResultType.done;
     }
   } catch (e) {
-    log('Error opening folder: $e', isError: true);
+    log('Error opening folder: $e', level: LogLevel.error);
     return false;
   }
 }

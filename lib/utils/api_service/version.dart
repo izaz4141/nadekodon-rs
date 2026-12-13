@@ -1,6 +1,7 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:convert';
 
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/system_service.dart';
 
 import 'http_client.dart';
@@ -16,7 +17,7 @@ mixin VersionHttpApi {
         return data['version'] as String?;
       }
     } catch (e) {
-      log("Error getting current version: $e", isError: true);
+      log("Error getting current version: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -40,7 +41,7 @@ mixin VersionHttpApi {
         }
       }
     } catch (e) {
-      log("Error getting latest version: $e", isError: true);
+      log("Error getting latest version: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -56,7 +57,7 @@ mixin VersionHttpApi {
         return data['latest'] as String?;
       }
     } catch (e) {
-      log("Error comparing versions: $e", isError: true);
+      log("Error comparing versions: $e", level: LogLevel.error);
     }
     return null;
   }

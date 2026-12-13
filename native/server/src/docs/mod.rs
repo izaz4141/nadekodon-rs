@@ -12,6 +12,8 @@ use security::SecurityModifier;
 #[openapi(
     paths(
         crate::nadeko::auth::login::handle_login,
+        crate::nadeko::auth::refresh::handle_refresh,
+        crate::nadeko::auth::logout::handle_logout,
         crate::nadeko::auth::hash::handle_hashing_password,
         crate::nadeko::auth::api::handle_generate_api,
         crate::nadeko::auth::change_credentials::handle_change_credentials,
@@ -58,6 +60,7 @@ use security::SecurityModifier;
             nadekodon_core::signals::HashRequest,
             nadekodon_core::signals::HashResponse,
             nadekodon_core::signals::AuthResponse,
+            crate::security::SessionResponse,
             nadekodon_core::signals::ChangeCredentialsRequest,
             nadekodon_core::signals::ChangeCredentialsResponse,
             nadekodon_core::signals::OkResponse,

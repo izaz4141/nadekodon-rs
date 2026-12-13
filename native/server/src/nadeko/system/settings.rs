@@ -1,7 +1,8 @@
 use crate::response::{json_error, json_ok};
 use crate::server::{SharedState, nadeko_home};
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
-use nadekodon_core::utils::config::{PRIVATE_CONFIG_KEYS, strip_keys};
+use nadeko_core::config::{path_is_device, path_is_secret, prune_empty, strip_paths};
+use nadekodon_core::utils::config::{SERVER_MANAGED_KEYS, is_writable_setting};
 use nadekodon_core::utils::logger;
 use nadekodon_core::utils::types::DMSettings;
 use serde::Serialize;
@@ -14,32 +15,6 @@ pub struct SettingsResponse {
     pub settings: Value,
 }
 
-/// Config keys the settings endpoint may modify; credentials have dedicated
-/// endpoints (`change-credentials`, `generate-api`).
-const WRITABLE_SETTINGS: &[&str] = &[
-    "download_folder",
-    "speed_limit",
-    "speed_mode",
-    "speed_schedule",
-    "download_threads",
-    "concurrency_limit",
-    "download_timeout",
-    "download_retries",
-    "seeding_ratio",
-    "seeding_time",
-    "stalled_time",
-    "theme_mode",
-    "use_dynamic_color",
-    "custom_color",
-    "check_nightly",
-    "retreat_to_tray",
-    "download_dir",
-    "server_host",
-    "server_port",
-    "require_login",
-    "accounts",
-];
-
 #[utoipa::path(
     get,
     path = "/api/nadeko/system/settings",
@@ -51,7 +26,10 @@ const WRITABLE_SETTINGS: &[&str] = &[
 )]
 pub async fn handle_get_settings(State(state): State<SharedState>) -> impl IntoResponse {
     let config = state.context.cfg().await;
-    Json(strip_keys(&config.value, PRIVATE_CONFIG_KEYS))
+    let settings = strip_paths(&config.value, |path| {
+        path_is_secret(path) || path_is_device(path) || SERVER_MANAGED_KEYS.contains(&path)
+    });
+    Json(prune_empty(settings))
 }
 
 #[utoipa::path(
@@ -69,9 +47,11 @@ pub async fn handle_update_settings(
     Json(new_config): Json<Value>,
 ) -> impl IntoResponse {
     let mut cfg = state.context.cfg().await.value.clone();
-    for key in WRITABLE_SETTINGS {
-        if let Some(v) = new_config.get(*key).filter(|v| !v.is_null()) {
-            cfg[*key] = v.clone();
+    if let Value::Object(incoming) = &new_config {
+        for (key, value) in incoming {
+            if !value.is_null() && is_writable_setting(key) {
+                cfg[key] = value.clone();
+            }
         }
     }
 

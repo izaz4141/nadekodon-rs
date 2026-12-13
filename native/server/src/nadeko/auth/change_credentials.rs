@@ -1,6 +1,6 @@
 use crate::response::json_error;
-use crate::security::create_jwt_response;
-use crate::server::{SharedState, build_jwt_cookie, normalize_secret};
+use crate::security::create_session_response;
+use crate::server::{SharedState, build_session_cookie, normalize_secret};
 use axum::{
     Json,
     extract::State,
@@ -9,8 +9,9 @@ use axum::{
     response::IntoResponse,
 };
 use axum_extra::extract::CookieJar;
+use nadeko_core::security;
 use nadekodon_core::signals::{ChangeCredentialsRequest, ChangeCredentialsResponse};
-use nadekodon_core::utils::{logger, security};
+use nadekodon_core::utils::logger;
 
 const X_PASSWORD: HeaderName = HeaderName::from_static("x-password");
 
@@ -35,7 +36,7 @@ pub async fn handle_change_credentials(
     headers: HeaderMap,
     Json(payload): Json<ChangeCredentialsRequest>,
 ) -> impl IntoResponse {
-    let current_username = state.username.read().await;
+    let current_username = state.username.read().await.clone();
     let current_hash = state.password.read().await.clone();
 
     let current_password = headers
@@ -87,20 +88,38 @@ pub async fn handle_change_credentials(
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Server error").into_response();
     }
 
+    if let Some(db) = state.context.try_db().await {
+        for subject in [current_username.as_str(), new_username.as_str()] {
+            if let Err(e) = db.revoke_refresh_tokens_for_subject(subject).await {
+                logger::warn(&format!(
+                    "Failed to revoke refresh tokens for '{subject}': {e}"
+                ));
+            }
+        }
+    }
+
     *state.username.write().await = new_username;
     *state.password.write().await = new_password_hash;
 
     let username = state.username.read().await.clone();
-    let jwt_response = create_jwt_response(&state, &username).await.unwrap();
-    let jar = build_jwt_cookie(jar, &jwt_response);
+    let session = match create_session_response(&state, &username).await {
+        Ok(session) => session,
+        Err(e) => {
+            logger::error(&format!("Failed to issue a session: {e}"));
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Server error").into_response();
+        }
+    };
+    let jar = build_session_cookie(jar, &session);
 
     (
         StatusCode::OK,
         jar,
         axum::Json(ChangeCredentialsResponse {
-            access_token: jwt_response.access_token,
-            csrf_token: jwt_response.csrf_token,
-            expires_in: jwt_response.expires_in,
+            access_token: session.access_token.into_inner(),
+            csrf_token: session.csrf_token.into_inner(),
+            expires_in: session.expires_in,
+            refresh_token: session.refresh_token.into_inner(),
+            refresh_expires_in: session.refresh_expires_in,
         }),
     )
         .into_response()

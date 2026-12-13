@@ -1,66 +1,29 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:tray_manager/tray_manager.dart';
-import 'package:window_manager/window_manager.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' as nadeko;
+
 import 'package:nadekodon/utils/notification_service.dart';
 import 'package:nadekodon/utils/single_instance.dart';
+import 'package:nadekodon/utils/window_service.dart';
 
-final _trayListener = _AppTrayListener();
+void _showWindow() => WindowService.instance.focusWindow();
 
-class _AppTrayListener extends TrayListener {
-  @override
-  void onTrayIconMouseDown() async {
-    await windowManager.show();
-    await windowManager.restore();
-    await windowManager.focus();
-  }
+final nadeko.TrayService _tray = nadeko.TrayService(
+  config: nadeko.TrayConfig(
+    appId: 'id.glicole.nadekodon',
+    tooltip: 'Nadeko~don',
+    iconWindows: 'assets/icons/nadeko-don.ico',
+    iconOther: 'assets/icons/nadeko-don-32.png',
+    actions: [
+      nadeko.TrayAction(id: 'show', label: 'Show', onSelected: _showWindow),
+      nadeko.TrayAction(id: 'exit', label: 'Close', onSelected: closeApp),
+    ],
+    onIconClicked: _showWindow,
+  ),
+);
 
-  @override
-  void onTrayIconRightMouseDown() {
-    if (!kIsWeb && !Platform.isLinux) {
-      trayManager.popUpContextMenu();
-    }
-  }
+Future<void> initTray() => _tray.init();
 
-  @override
-  void onTrayMenuItemClick(MenuItem menuItem) async {
-    if (menuItem.key == 'show') {
-      await windowManager.show();
-      await windowManager.restore();
-      await windowManager.focus();
-    } else if (menuItem.key == 'exit') {
-      await closeApp();
-    }
-  }
-}
-
-Future<void> initTray() async {
-  if (kIsWeb) return;
-  await trayManager.setIcon(
-    Platform.isWindows
-        ? 'assets/icons/nadeko-don.ico'
-        : 'assets/icons/nadeko-don-32.png',
-  );
-  if (!Platform.isLinux) {
-    await trayManager.setToolTip(
-      'Nadeko~don',
-    ); // tooltip works only on supported platforms
-  }
-  await trayManager.setContextMenu(
-    Menu(
-      items: [
-        MenuItem(key: 'show', label: 'Show'),
-        MenuItem(key: 'exit', label: 'Close'),
-      ],
-    ),
-  );
-  trayManager.addListener(_trayListener);
-}
-
-Future<void> removeTray() async {
-  trayManager.removeListener(_trayListener);
-  await trayManager.destroy();
-}
+Future<void> removeTray() => _tray.dispose();
 
 Future<void> cleanupIntegrations() async {
   if (kIsWeb) return;
@@ -72,5 +35,5 @@ Future<void> cleanupIntegrations() async {
 Future<void> closeApp() async {
   if (kIsWeb) return;
   await cleanupIntegrations();
-  await windowManager.destroy();
+  WindowService.instance.forceClose();
 }

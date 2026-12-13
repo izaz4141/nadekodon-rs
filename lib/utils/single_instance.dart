@@ -1,12 +1,9 @@
+import 'package:nadeko_ui/nadeko_ui.dart' as nadeko;
+
 import 'package:nadekodon/utils/io_service.dart';
 
 class SingleInstance {
-  static const String _lockFileName = '.instance_lock';
-  static const String _focusCommand = 'focus';
-  static const String _openCommand = 'open';
-  static const String _separator = '\n';
-  static IOService? _io;
-  static String? _lockFilePath;
+  static nadeko.SingleInstance? _instance;
 
   /// Initializes the single instance mechanism.
   ///
@@ -25,77 +22,20 @@ class SingleInstance {
     required Future<void> Function(String target) onOpen,
     String? startupTarget,
   }) async {
-    _io = IOServiceFactory.create();
-    _lockFilePath = '${await _io!.getConfigDir()}/$_lockFileName';
+    final io = IOServiceFactory.create();
+    final instance = nadeko.SingleInstance(
+      io: io,
+      lockPath: () async => '${await io.getConfigDir()}/.instance_lock',
+    );
+    _instance = instance;
 
-    bool isMainInstance = false;
-
-    if (await _io!.fileExists(_lockFilePath!)) {
-      try {
-        final port = int.parse(await _io!.readFile(_lockFilePath!));
-        final channel = await _io!.connectLocalChannel(port);
-        await channel.send(
-          startupTarget != null
-              ? '$_openCommand$_separator$startupTarget'
-              : _focusCommand,
-        );
-        _io!.exit(0);
-      } catch (e) {
-        // Connection failed, likely a stale lock file.
-        // We will take over as the main instance.
-        isMainInstance = true;
-      }
-    } else {
-      isMainInstance = true;
-    }
-
-    if (isMainInstance) {
-      await _becomeMainInstance(onFocus, onOpen);
-    }
-  }
-
-  static Future<void> _becomeMainInstance(
-    Future<void> Function() onFocus,
-    Future<void> Function(String target) onOpen,
-  ) async {
-    final server = await _io!.bindLocalChannel();
-
-    // The port has to be on disk before any second instance can read it.
-    await _io!.writeFile(_lockFilePath!, '${server.port}', flush: true);
-
-    server.onMessage((raw) => _handleMessage(raw, onFocus, onOpen));
-  }
-
-  static void _handleMessage(
-    String raw,
-    Future<void> Function() onFocus,
-    Future<void> Function(String target) onOpen,
-  ) {
-    final parts = raw.split(_separator);
-    switch (parts.first.trim()) {
-      case _focusCommand:
-        onFocus();
-        return;
-      case _openCommand:
-        if (parts.length > 1) {
-          // Never trimmed: spaces and newlines are legal in a path.
-          final target = parts.sublist(1).join(_separator);
-          if (target.isNotEmpty) {
-            onOpen(target);
-          }
-        }
-    }
+    await instance.init(() => onFocus(), (targets) {
+      if (targets.isNotEmpty) onOpen(targets.first);
+    }, startupTargets: startupTarget == null ? const [] : [startupTarget]);
   }
 
   static Future<void> dispose() async {
-    if (_io != null && _lockFilePath != null) {
-      try {
-        if (await _io!.fileExists(_lockFilePath!)) {
-          await _io!.deleteFile(_lockFilePath!);
-        }
-      } catch (e) {
-        // Ignore errors during disposal
-      }
-    }
+    await _instance?.dispose();
+    _instance = null;
   }
 }

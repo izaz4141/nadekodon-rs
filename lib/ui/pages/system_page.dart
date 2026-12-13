@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:nadekodon/ui/widgets/view/system_app.dart';
 import 'package:nadekodon/ui/widgets/view/system_deps.dart';
 import 'package:nadekodon/ui/widgets/view/system_info.dart';

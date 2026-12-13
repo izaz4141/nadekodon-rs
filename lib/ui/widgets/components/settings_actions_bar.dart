@@ -1,9 +1,8 @@
 // lib/ui/widgets/settings/actions_bar.dart
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppSnackBar, AppTheme;
 
-import 'package:nadekodon/ui/theme/app_theme.dart';
 import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/ui/widgets/app_snackbar.dart';
 
 class SettingsActionsBar extends StatelessWidget {
   final ColorScheme colors;

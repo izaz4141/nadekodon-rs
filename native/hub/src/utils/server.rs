@@ -1,17 +1,17 @@
 extern crate nadekodon_core as ncore;
-use nadekodon_core::utils::encryption;
+use nadeko_core::encryption;
+use nadeko_core::security;
 use nadekodon_server::{
     docs::create_docs_router,
     nadeko::{create_nadeko_router, system::handle_status},
     qbittorrent::get_router,
     security::check_api_key,
     server::{
-        AppState, SharedState, global_rate_limit_config, normalize_secret, resolve_api_key,
-        resolve_password, resolve_username, run_server,
+        AppState, SharedState, normalize_secret, resolve_api_key, resolve_password,
+        resolve_username, run_server,
     },
 };
 use ncore::app_context::AppContext;
-use ncore::utils::security;
 
 use crate::signals::{
     AddDownloadRequest, DecryptRequest, DecryptResponse, EncryptRequest, EncryptResponse,
@@ -29,14 +29,13 @@ use axum::{
     routing::{get, post},
 };
 use rinf::{DartSignal, RustSignal};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 use tokio::{
     spawn,
     sync::{Notify, RwLock},
 };
-use tower_governor::GovernorLayer;
 use uuid::Uuid;
 
 /// Running embedded server, shared so key regeneration applies without restart.
@@ -48,20 +47,25 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
         let msg = signal_pack.message;
 
         // Prefer the loaded key; adopt the caller's only when none is loaded.
-        let mut master_key = context.master_key().await;
+        let mut master_key = context.master_key_hex();
         if master_key.is_empty() {
             master_key = match &msg.master_key {
                 Some(key) if encryption::is_valid_master_key(key) => key.clone(),
                 _ => {
                     logger::warn("Invalid master key provided, generating new one");
-                    encryption::generate_master_key()
+                    ncore::utils::master_key::generate_master_key()
                 }
             };
-            context.set_master_key(master_key.clone()).await;
+            if let Err(e) = context.set_master_key(master_key.clone()) {
+                logger::warn(&format!("Failed to store the master key: {e}"));
+            }
         }
 
         let api_key = Uuid::new_v4().to_string();
-        let encrypted_api_key = match encryption::encrypt(&api_key, &master_key) {
+        let encrypted_api_key = ncore::utils::master_key::key_bytes(&master_key)
+            .map_err(|e| e.to_string())
+            .and_then(|key| key.encrypt(&api_key).map_err(|e| e.to_string()));
+        let encrypted_api_key = match encrypted_api_key {
             Ok(encrypted) => encrypted,
             Err(e) => {
                 logger::error(&format!("Encryption failed: {}", e));
@@ -117,18 +121,20 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
     }
 }
 
-/// Persists a settings patch sent by Dart into `config.json`.
+/// Persists a settings patch sent by Dart into the config document.
 pub async fn handle_save_local_config(context: Arc<AppContext>) {
     let receiver = SaveLocalConfigRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
 
         // Adopt the caller's key only when none is loaded; never clobber.
-        if context.master_key().await.is_empty()
+        if context.master_key_hex().is_empty()
             && let Some(key) = &msg.master_key
             && encryption::is_valid_master_key(key)
         {
-            context.set_master_key(key.clone()).await;
+            if let Err(e) = context.set_master_key(key.clone()) {
+                logger::warn(&format!("Failed to store the master key: {e}"));
+            }
         }
 
         if !context.is_config_loaded().await
@@ -169,40 +175,51 @@ pub async fn handle_save_local_config(context: Arc<AppContext>) {
     }
 }
 
-/// Reads `config.json` for Dart (first run: `settings_json` is `None`).
+/// Reads this device's config document for Dart (first run: `settings_json` is
+/// `None`). A legacy `config.json` is imported before the read.
 pub async fn handle_load_local_config() {
+    if let Err(e) = ncore::utils::config::init_defaults() {
+        logger::error(&format!("Failed to install the config schema: {:?}", e));
+    }
+
     let receiver = LoadLocalConfigRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
-        let response = match tokio::fs::read_to_string(&msg.config_path).await {
-            Ok(raw) => {
-                match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw) {
-                    Ok(_) => LoadLocalConfigResponse {
-                        id: msg.id,
-                        success: true,
-                        error: None,
-                        settings_json: Some(raw),
-                    },
-                    Err(e) => LoadLocalConfigResponse {
-                        id: msg.id,
-                        success: false,
-                        error: Some(format!("invalid config JSON: {}", e)),
-                        settings_json: None,
-                    },
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => LoadLocalConfigResponse {
+        let path = PathBuf::from(&msg.config_path);
+        let key = msg
+            .master_key
+            .as_deref()
+            .and_then(|key| ncore::utils::master_key::key_bytes(key).ok());
+
+        if !path.is_file()
+            && key.is_some()
+            && let Err(e) = ncore::utils::config::import_legacy(&path, key.as_ref()).await
+        {
+            logger::warn(&format!("Could not import the legacy config: {:?}", e));
+        }
+
+        let response = if !path.is_file() {
+            LoadLocalConfigResponse {
                 id: msg.id,
                 success: true,
                 error: None,
                 settings_json: None,
-            },
-            Err(e) => LoadLocalConfigResponse {
-                id: msg.id,
-                success: false,
-                error: Some(e.to_string()),
-                settings_json: None,
-            },
+            }
+        } else {
+            match ncore::utils::config::read_document(&path).await {
+                Ok(document) => LoadLocalConfigResponse {
+                    id: msg.id,
+                    success: true,
+                    error: None,
+                    settings_json: serde_json::to_string(&document).ok(),
+                },
+                Err(e) => LoadLocalConfigResponse {
+                    id: msg.id,
+                    success: false,
+                    error: Some(e.to_string()),
+                    settings_json: None,
+                },
+            }
         };
         response.send_signal_to_dart();
     }
@@ -212,7 +229,10 @@ pub async fn handle_decrypt_request() {
     let receiver = DecryptRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
-        let decrypted_key = match encryption::decrypt(&msg.encrypted_key, &msg.master_key) {
+        let decrypted_key = ncore::utils::master_key::key_bytes(&msg.master_key)
+            .map_err(|e| e.to_string())
+            .and_then(|key| key.decrypt(&msg.encrypted_key).map_err(|e| e.to_string()));
+        let decrypted_key = match decrypted_key {
             Ok(key) => key,
             Err(e) => {
                 logger::error(&format!("Decryption failed: {}", e));
@@ -233,8 +253,11 @@ pub async fn handle_encrypt_request() {
         let msg = signal_pack.message;
         let master_key = msg
             .master_key
-            .unwrap_or_else(encryption::generate_master_key);
-        let encrypted_key = match encryption::encrypt(&msg.plain_key, &master_key) {
+            .unwrap_or_else(ncore::utils::master_key::generate_master_key);
+        let encrypted_key = ncore::utils::master_key::key_bytes(&master_key)
+            .map_err(|e| e.to_string())
+            .and_then(|key| key.encrypt(&msg.plain_key).map_err(|e| e.to_string()));
+        let encrypted_key = match encrypted_key {
             Ok(encrypted) => encrypted,
             Err(e) => {
                 logger::error(&format!("Encryption failed: {}", e));
@@ -270,16 +293,11 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         Arc<tokio::sync::Notify>,
         Arc<AppState>,
     )> = None;
-    let mut cleanup_handle: Option<tokio::task::JoinHandle<()>> = None;
     let receiver = StartServerRequest::get_dart_signal_receiver();
 
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
         logger::debug(&format!("Starting server on port {}", msg.port));
-
-        if let Some(handle) = cleanup_handle.take() {
-            handle.abort();
-        }
 
         if let Some((old_handle, old_notify, old_state)) = current_server.take() {
             old_state.restart_requested.store(true, Ordering::SeqCst);
@@ -290,7 +308,15 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         let config_path = msg.config_path;
 
         // Load through the context so all writers target the same file.
-        context.set_master_key(msg.master_key).await;
+        if let Err(e) = context.set_master_key(msg.master_key) {
+            logger::error(&format!("Invalid master key: {e}"));
+            StartServerResponse {
+                id: msg.id,
+                success: false,
+            }
+            .send_signal_to_dart();
+            continue;
+        }
         if let Err(e) = context.init_config(config_path).await {
             logger::error(&format!("Failed to initialize the config: {:?}", e));
             StartServerResponse {
@@ -301,7 +327,8 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
             continue;
         }
 
-        // Credentials live in config.json; resolve like the standalone binary.
+        // Credentials live in the config document; resolve like the standalone
+        // binary.
         let mut cfg = context.cfg().await.value.clone();
         let username = resolve_username(normalize_secret(
             cfg["username"].as_str().unwrap_or_default(),
@@ -341,34 +368,19 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         let shutdown_signal = Arc::new(Notify::new());
         let shutdown_requested = Arc::new(AtomicBool::new(false));
 
-        let state = Arc::new(AppState {
-            context: context.clone(),
-            api_key: Arc::new(RwLock::new(api_key)),
-            username: Arc::new(RwLock::new(username)),
-            password: Arc::new(RwLock::new(password)),
-            restart_signal: restart_signal.clone(),
-            shutdown_signal: shutdown_signal.clone(),
-            restart_requested: Arc::new(AtomicBool::new(false)),
-            shutdown_requested: shutdown_requested.clone(),
-            version: Arc::new(RwLock::new(None)),
-        });
+        let state = AppState::new(
+            context.clone(),
+            Arc::new(RwLock::new(api_key)),
+            Arc::new(RwLock::new(username)),
+            Arc::new(RwLock::new(password)),
+            restart_signal.clone(),
+            shutdown_signal.clone(),
+            Arc::new(AtomicBool::new(false)),
+            shutdown_requested.clone(),
+        );
 
         // Publish so a later key regeneration applies without restart.
         *state_slot.write().await = Some(state.clone());
-
-        let governor_conf = global_rate_limit_config();
-        let governor_limiter = governor_conf.limiter().clone();
-
-        cleanup_handle = Some(spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                // logger::debug(&format!(
-                //     "Rate limiting storage size: {}",
-                //     governor_limiter.len()
-                // ));
-                governor_limiter.retain_recent();
-            }
-        }));
 
         let qbt_router = get_router(state.clone());
         let nadeko_router = create_nadeko_router(state.clone());
@@ -382,7 +394,7 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
             .nest("/api/nadeko", nadeko_router)
             .merge(ext_router)
             .merge(docs_router)
-            .layer(GovernorLayer::new(governor_conf))
+            .layer(state.rate_limiters.global_layer())
             .route("/api/nadeko/system/status", get(handle_status))
             .with_state(state.clone());
 

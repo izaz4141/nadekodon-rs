@@ -4,7 +4,7 @@ use crate::signals::{
     VerifyPasswordResponse,
 };
 use crate::utils::logger;
-use core::utils::security::{hash_password, validate_password};
+use nadeko_core::security::{hash_password, validate_password};
 use rinf::{DartSignal, RustSignal};
 
 pub async fn handle_password_security() {

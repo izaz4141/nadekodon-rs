@@ -1,7 +1,7 @@
 use crate::response::json_error;
 use axum::{Json, response::IntoResponse};
+use nadeko_core::security;
 use nadekodon_core::signals::{HashRequest, HashResponse};
-use nadekodon_core::utils::security;
 
 #[utoipa::path(
     post,

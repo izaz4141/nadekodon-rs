@@ -1,12 +1,15 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart'
+    show
+        AppSnackBar,
+        AppTheme,
+        ListTextField,
+        SectionHeader,
+        SnackType,
+        SpinBox;
 import 'package:flutter/services.dart';
 
-import 'package:nadekodon/ui/theme/app_theme.dart';
 import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/ui/widgets/app_snackbar.dart';
-import 'package:nadekodon/ui/widgets/components/section_header.dart';
-import 'package:nadekodon/ui/widgets/components/spin_box.dart';
-import 'package:nadekodon/ui/widgets/components/list_text_field.dart';
 import 'package:nadekodon/ui/widgets/dialog/verify_password_dialog.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 

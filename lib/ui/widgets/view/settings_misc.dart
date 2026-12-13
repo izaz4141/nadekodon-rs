@@ -1,10 +1,9 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart'
+    show AppTheme, PermissionDialog, SectionHeader;
 
-import 'package:nadekodon/ui/theme/app_theme.dart';
-import 'package:nadekodon/ui/widgets/components/section_header.dart';
 import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/ui/widgets/dialog/permission_dialog.dart';
 import 'package:nadekodon/utils/platform_service.dart';
 
 class SettingsMisc extends StatelessWidget {

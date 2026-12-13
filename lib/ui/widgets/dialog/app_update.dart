@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:gpt_markdown/gpt_markdown.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
 import 'package:nadekodon/utils/system_service.dart';
 
 class AppUpdateDialog extends StatelessWidget {
@@ -90,8 +90,7 @@ class AppUpdateDialog extends StatelessWidget {
           child: Text('Cancel', style: textTheme.bodyMedium),
         ),
         Tooltip(
-          message:
-              'The app will download and install the update, then restart automatically.',
+          message: 'The app will download and install the update, then restart automatically.',
           child: FilledButton(
             onPressed: () => Navigator.of(context).pop(true),
             child: Text('Update', style: textTheme.bodyMedium),

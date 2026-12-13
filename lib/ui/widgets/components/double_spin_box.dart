@@ -1,56 +1,5 @@
-// lib/ui/widgets/double_spin_box.dart
-import 'package:flutter/material.dart';
-
-import 'package:nadekodon/ui/theme/app_theme.dart';
-
-class DoubleSpinBox extends StatelessWidget {
-  const DoubleSpinBox({
-    super.key,
-    required this.title,
-    required this.subtitle,
-    required this.valueListenable,
-    required this.min,
-    required this.max,
-    this.step = 1.0,
-    this.decimalPlaces = 2,
-    this.width = AppTheme.spaceXXL * 2.5,
-  });
-
-  final String title;
-  final String subtitle;
-  final ValueNotifier<double> valueListenable;
-  final double min;
-  final double max;
-  final double step;
-  final int decimalPlaces;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return ListTile(
-      title: Text(title, style: textTheme.bodyMedium),
-      subtitle: subtitle.isNotEmpty
-          ? Text(
-              subtitle,
-              style: textTheme.bodySmall?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            )
-          : null,
-      trailing: DoubleSpinControls(
-        valueListenable: valueListenable,
-        min: min,
-        max: max,
-        step: step,
-        decimalPlaces: decimalPlaces,
-        width: width,
-      ),
-    );
-  }
-}
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 
 class DoubleSpinControls extends StatefulWidget {
   const DoubleSpinControls({

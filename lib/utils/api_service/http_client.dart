@@ -1,9 +1,11 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/settings.dart';
 
 /// Thrown when a streaming HTTP request returns a non-200 response.
@@ -219,7 +221,7 @@ class HttpTransport {
     } catch (e) {
       // Don't log typical connection refused errors as they spam when server is off
       if (isOnline.value) {
-        log("Server status check failed: $e", isError: true);
+        log("Server status check failed: $e", level: LogLevel.error);
       }
       isOnline.value = false;
       serverVersion.value = null;

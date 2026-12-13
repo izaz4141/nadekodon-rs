@@ -171,7 +171,7 @@ class BridgeService {
   static Future<bool> saveSettings(Map<String, dynamic> settings) =>
       impl.saveSettings(settings);
 
-  /// Persists [settings] into config.json via the hub (native-only).
+  /// Persists [settings] into the config document via the hub (native-only).
   static Future<bool> writeLocalConfig(
     String configPath,
     Map<String, dynamic> settings,

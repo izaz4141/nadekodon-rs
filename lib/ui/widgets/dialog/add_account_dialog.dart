@@ -1,10 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:nadekodon/models/account.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/helper.dart';
+
 // ignore: unused_import
-import 'package:nadekodon/ui/theme/app_theme.dart';
 
 class AddAccountDialog extends StatefulWidget {
   const AddAccountDialog({super.key});

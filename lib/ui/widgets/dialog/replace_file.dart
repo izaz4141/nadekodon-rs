@@ -1,6 +1,5 @@
-import 'package:flutter/material.dart';
-
-import 'package:nadekodon/ui/theme/app_theme.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 
 class ReplaceFile extends StatelessWidget {
   const ReplaceFile({super.key});

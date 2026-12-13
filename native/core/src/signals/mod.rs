@@ -409,6 +409,8 @@ pub struct AuthResponse {
     pub access_token: String,
     pub csrf_token: String,
     pub expires_in: u64,
+    pub refresh_token: String,
+    pub refresh_expires_in: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -423,6 +425,8 @@ pub struct ChangeCredentialsResponse {
     pub access_token: String,
     pub csrf_token: String,
     pub expires_in: u64,
+    pub refresh_token: String,
+    pub refresh_expires_in: u64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

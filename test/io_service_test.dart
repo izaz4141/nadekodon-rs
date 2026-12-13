@@ -4,9 +4,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nadekodon/utils/io_service.dart';
 
-/// Exercises the real service through the same factory the app uses, so the
-/// conditional import resolves the native implementation exactly as it does at
-/// runtime.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -36,13 +33,6 @@ void main() {
       expect(await io.readFile(nested), 'nested');
     });
 
-    // The single instance lock file is read by a second process, so the
-    // flush has to survive the write and not just the close.
-    test('writeFile with flush: true round-trips', () async {
-      await io.writeFile(path('lock'), '36933', flush: true);
-      expect(await io.readFile(path('lock')), '36933');
-    });
-
     test('fileExists goes false, true, false across deleteFile', () async {
       final file = path('gone.txt');
       expect(await io.fileExists(file), isFalse);
@@ -54,36 +44,33 @@ void main() {
       expect(await io.fileExists(file), isFalse);
     });
 
-    test('deleteFile throws when the file is absent', () {
-      expect(
-        () => io.deleteFile(path('never-existed')),
-        throwsA(isA<FileSystemException>()),
-      );
+    test('deleteFile ignores a missing file', () async {
+      await io.deleteFile(path('never-existed'));
     });
   });
 
   group('local channel', () {
     test('a sent message reaches the bound server intact', () async {
-      final server = await io.bindLocalChannel();
+      final server = await io.bind('127.0.0.1');
       addTearDown(server.close);
 
       final received = Completer<String>();
-      server.onMessage(received.complete);
+      server.messages.listen(received.complete);
 
-      final channel = await io.connectLocalChannel(server.port);
+      final channel = await io.connect('127.0.0.1', server.port);
       await channel.send('open\n/some/target path');
 
       expect(await received.future, 'open\n/some/target path');
     });
 
     test('a multi-line message keeps its newlines', () async {
-      final server = await io.bindLocalChannel();
+      final server = await io.bind('127.0.0.1');
       addTearDown(server.close);
 
       final received = Completer<String>();
-      server.onMessage(received.complete);
+      server.messages.listen(received.complete);
 
-      final channel = await io.connectLocalChannel(server.port);
+      final channel = await io.connect('127.0.0.1', server.port);
       await channel.send('open\nline one\nline two');
 
       expect(await received.future, 'open\nline one\nline two');

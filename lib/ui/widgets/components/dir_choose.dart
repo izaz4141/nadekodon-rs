@@ -1,8 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:nadekodon/utils/io_service.dart';
 import 'package:nadekodon/utils/settings.dart';
 
-import 'package:nadekodon/ui/theme/app_theme.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 
 class DirChoose extends StatefulWidget {
@@ -54,9 +54,8 @@ class _DirChooseState extends State<DirChoose> {
     }
     final savePath = category.savePath!;
     final isUnixAbsolute = savePath.startsWith('/');
-    final isWindowsDriveAbsolute = RegExp(
-      r'^[A-Za-z]:[\\/]',
-    ).hasMatch(savePath);
+    final isWindowsDriveAbsolute = RegExp(r'^[A-Za-z]:[\\/]')
+        .hasMatch(savePath);
     final isWindowsUncAbsolute = savePath.startsWith(r'\\');
     if (isUnixAbsolute || isWindowsDriveAbsolute || isWindowsUncAbsolute) {
       return savePath;
@@ -132,10 +131,11 @@ class _DirChooseState extends State<DirChoose> {
     if (result == null) {
       return;
     } else if (result == "custom-dir") {
+      if (!context.mounted) return;
       final ioService = IOServiceFactory.create();
-      final dir = await ioService.getDirectoryPath();
-      if (dir != null) {
-        widget.selectedDir.value = dir;
+      final uri = await ioService.pickDirectory(context);
+      if (uri != null) {
+        widget.selectedDir.value = directoryPathFromUri(uri);
         widget.selectedCategory.value = null;
       }
     } else if (result != widget.selectedCategory.value) {

@@ -6,7 +6,7 @@ use axum::{
     http::header::{HeaderMap, HeaderName},
     response::IntoResponse,
 };
-use nadekodon_core::utils::security;
+use nadeko_core::security;
 
 const X_PASSWORD: HeaderName = HeaderName::from_static("x-password");
 

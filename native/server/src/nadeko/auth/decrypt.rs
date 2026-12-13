@@ -2,7 +2,6 @@ use crate::response::json_error;
 use crate::server::SharedState;
 use axum::{Json, extract::State, response::IntoResponse};
 use nadekodon_core::signals::{DecryptRequest, DecryptResponse};
-use nadekodon_core::utils::encryption;
 
 #[utoipa::path(
     post,
@@ -19,8 +18,11 @@ pub async fn handle_decrypt(
     State(state): State<SharedState>,
     Json(req): Json<DecryptRequest>,
 ) -> impl IntoResponse {
-    let master_key = state.context.master_key().await;
-    let decrypted_key = match encryption::decrypt(&req.encrypted_key, &master_key) {
+    let decrypted_key = match state
+        .context
+        .master_key_bytes()
+        .and_then(|key| key.decrypt(&req.encrypted_key))
+    {
         Ok(key) => key,
         Err(e) => {
             nadekodon_core::utils::logger::error(&format!("Unable to decrypt key: {:#}", &e));

@@ -1,111 +1,175 @@
-use anyhow::Result;
-use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::UNIX_EPOCH,
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use crate::utils::logger;
+use anyhow::{Result, bail};
+use nadeko_core::config::{self as shared_config, AppConfig};
+use nadeko_core::master_key::KeyBytes;
+use nadeko_core::security;
+use serde_json::{Map, Value};
+
+/// The settings schema, embedded at compile time.
+const SETTINGS_SCHEMA_TOML: &str = include_str!("../../../../assets/docs/settings_schema.toml");
+
+const NADEKO_ENV: shared_config::ConfigEnv = shared_config::ConfigEnv {
+    prefix: "NADEKO",
+    mappings: &[
+        ("NADEKO_SERVER_HOST", "server_host"),
+        ("NADEKO_SERVER_API_KEY", "server_api_key"),
+        ("NADEKO_USERNAME", "username"),
+        ("NADEKO_PASSWORD", "password"),
+    ],
 };
 
-use crate::utils::encryption::{decrypt, encrypt, valid_encryption_format};
-use crate::utils::logger;
-use crate::utils::security;
+static INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// Default config JSON, embedded so it works from any working directory.
-const DEFAULT_CONFIG_JSON: &str = include_str!("../../../../assets/docs/default.json");
+/// Installs Nadek's schema and environment mappings once per process.
+///
+/// Repeated calls return the first result, so the hub and tests can call it
+/// without racing.
+pub fn init_defaults() -> Result<(), String> {
+    INIT.get_or_init(|| {
+        shared_config::init(
+            shared_config::ConfigSchema {
+                toml: SETTINGS_SCHEMA_TOML,
+            },
+            NADEKO_ENV,
+        )
+    })
+    .clone()
+}
 
-/// Sample API key from default.json; never a usable credential.
+/// Sample API key from the legacy defaults; never a usable credential.
 pub const SAMPLE_API_KEY: &str = "aReallylongR4ndomsTring";
 
-/// Config keys holding secrets or device-local state; never sent to clients.
-pub const PRIVATE_CONFIG_KEYS: &[&str] = &["username", "password", "server_api_key", "accounts"];
+/// Config keys the server manages but does not encrypt.
+///
+/// The password is already an Argon2 hash that the Dart client reads directly,
+/// so it is hidden from clients instead of being encrypted like a secret.
+pub const SERVER_MANAGED_KEYS: &[&str] = &["username", "password"];
 
-/// Config keys encrypted at rest with the master key.
-const ENCRYPTED_CONFIG_KEYS: &[&str] = &["server_api_key"];
+/// Returns true when a settings request may write `path`.
+pub fn is_writable_setting(path: &str) -> bool {
+    shared_config::schema().spec(path).is_some()
+        && !shared_config::path_is_secret(path)
+        && !shared_config::path_is_device(path)
+        && !SERVER_MANAGED_KEYS.contains(&path)
+}
 
-/// Returns a deep copy of `value` with every key listed in `keys` removed.
-pub fn strip_keys(value: &Value, keys: &[&str]) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (k, v) in map {
-                if keys.contains(&k.as_str()) {
-                    continue;
-                }
-                out.insert(k.clone(), strip_keys(v, keys));
+/// Loads the config file at `path`, decrypting secrets in memory.
+pub async fn load_config(path: String, key: Option<&KeyBytes>) -> Result<Arc<AppConfig>> {
+    shared_config::load_config(path, key).await
+}
+
+/// Loads the config at `path`, importing legacy JSON or bootstrapping embedded
+/// defaults when the TOML document is missing. Returns `(config, first_run)`.
+pub async fn load_or_bootstrap(
+    path: String,
+    key: Option<&KeyBytes>,
+) -> Result<(Arc<AppConfig>, bool)> {
+    let config_path = PathBuf::from(&path);
+
+    if config_path.is_file() {
+        match shared_config::load_config(path.clone(), key).await {
+            Ok(config) => return Ok((config, false)),
+            Err(error) if shared_config::is_unusable_config(&error) => {
+                let mtime = shared_config::config_file_mtime(&config_path)
+                    .await
+                    .unwrap_or(0);
+                logger::error(&format!(
+                    "Config at {} is unusable, running on defaults: {error}",
+                    config_path.display()
+                ));
+                return Ok((shared_config::readonly_default_config(path, mtime), false));
             }
-            Value::Object(out)
+            Err(error) => return Err(error),
         }
-        Value::Array(items) => Value::Array(items.iter().map(|i| strip_keys(i, keys)).collect()),
-        other => other.clone(),
     }
+
+    match import_legacy(&config_path, key).await {
+        Ok(true) => {
+            logger::info(&format!(
+                "Imported the legacy config into {}",
+                config_path.display()
+            ));
+            return shared_config::load_config(path, key)
+                .await
+                .map(|config| (config, true));
+        }
+        Ok(false) => {}
+        Err(error) => logger::warn(&format!("Could not import the legacy config: {error}")),
+    }
+
+    Ok((shared_config::load_default_config(path).await?, true))
 }
 
-/// In-memory representation of `config.json`; secrets are held decrypted
-/// and re-encrypted on write.
-pub struct AppConfig {
-    pub value: Value,
-    pub path: PathBuf,
-    pub mtime: u64,
+/// Converts a pre-TOML flat `config.json` into the schema document, encrypting
+/// secrets with `key`, then keeps the old file as `config.json.bak`.
+pub async fn import_legacy(config_path: &Path, key: Option<&KeyBytes>) -> Result<bool> {
+    let Some(home) = config_path.parent().and_then(Path::parent) else {
+        return Ok(false);
+    };
+    let legacy = home.join("config.json");
+    if !legacy.is_file() {
+        return Ok(false);
+    }
+
+    let Some(key) = key else {
+        bail!("a master key is required to import {}", legacy.display());
+    };
+
+    let raw = tokio::fs::read_to_string(&legacy).await?;
+    let mut legacy_value: Value = serde_json::from_str(&raw)?;
+    if !legacy_value.is_object() {
+        bail!("legacy config is not a JSON object");
+    }
+    if let Some(map) = legacy_value.as_object_mut() {
+        map.remove("encrypted_api_key");
+        if map.get("server_api_key").and_then(Value::as_str) == Some(SAMPLE_API_KEY) {
+            map.insert("server_api_key".to_string(), Value::String(String::new()));
+        }
+    }
+
+    let defaults = shared_config::default_settings();
+    let document = shared_config::merge_into(&defaults, &legacy_value, &defaults);
+    save_config(config_path, &document, key).await?;
+
+    let backup = legacy.with_extension("json.bak");
+    if let Err(error) = tokio::fs::rename(&legacy, &backup).await {
+        logger::warn(&format!(
+            "Could not keep the legacy config as {}: {error}",
+            backup.display()
+        ));
+    }
+    Ok(true)
 }
 
-async fn file_mtime(path: &Path) -> Result<u64> {
-    let metadata = tokio::fs::metadata(path).await?;
-    let modified = metadata.modified()?;
-    Ok(modified.duration_since(UNIX_EPOCH)?.as_secs())
-}
-
-/// Decrypts every at-rest secret in `value` using `master_key`.
-fn decrypt_secrets(value: &mut Value, master_key: &str) {
-    for key in ENCRYPTED_CONFIG_KEYS {
-        if let Some(encrypted) = value.get(key).and_then(|v| v.as_str())
-            && valid_encryption_format(encrypted)
-            && let Ok(plain) = decrypt(encrypted, master_key)
-        {
-            value[*key] = Value::String(plain);
-        }
-    }
-
-    if let Some(accounts) = value.get_mut("accounts").and_then(|v| v.as_array_mut()) {
-        for account in accounts.iter_mut() {
-            if let Some(encrypted) = account.get("api_key").and_then(|v| v.as_str())
-                && valid_encryption_format(encrypted)
-                && let Ok(plain) = decrypt(encrypted, master_key)
-            {
-                account["api_key"] = Value::String(plain);
-            }
-        }
-    }
-}
-
-/// Hashes the password and encrypts API keys; errors instead of writing secrets unprotected.
-fn protect_secrets(value: &mut Value, master_key: &str) -> Result<()> {
-    if let Some(password) = value.get("password").and_then(|v| v.as_str())
-        && !password.is_empty()
-    {
-        value["password"] = Value::String(security::hash_password(password)?);
-    }
-
-    for key in ENCRYPTED_CONFIG_KEYS {
-        if let Some(plain) = value.get(key).and_then(|v| v.as_str())
-            && !plain.is_empty()
-            && !valid_encryption_format(plain)
-        {
-            value[*key] = Value::String(encrypt(plain, master_key).map_err(anyhow::Error::msg)?);
-        }
-    }
-
-    if let Some(accounts) = value.get_mut("accounts").and_then(|v| v.as_array_mut()) {
-        for account in accounts.iter_mut() {
-            if let Some(plain) = account.get("api_key").and_then(|v| v.as_str())
-                && !plain.is_empty()
-                && !valid_encryption_format(plain)
-            {
-                account["api_key"] =
-                    Value::String(encrypt(plain, master_key).map_err(anyhow::Error::msg)?);
-            }
-        }
-    }
+/// Merges a JSON object encoded as text into `value`; non-objects rejected.
+pub fn merge_settings_json(value: &mut Value, settings_json: &str) -> Result<()> {
+    let patch: Map<String, Value> = serde_json::from_str(settings_json)?;
+    let defaults = shared_config::default_settings();
+    *value = shared_config::merge_into(value, &Value::Object(patch), &defaults);
     Ok(())
+}
+
+/// Reads the on-disk TOML document without decrypting secrets.
+pub async fn read_document(path: &Path) -> Result<Value> {
+    let contents = tokio::fs::read_to_string(path).await?;
+    Ok(toml::from_str(&contents)?)
+}
+
+/// Persists `settings` to `path`, hashing passwords and encrypting secrets.
+pub async fn save_config(path: &Path, settings: &Value, key: &KeyBytes) -> Result<()> {
+    let mut document = settings.clone();
+    if let Some(password) = document.get("password").and_then(Value::as_str)
+        && !password.is_empty()
+        && !security::is_valid_hash(password)
+    {
+        document["password"] = Value::String(security::hash_password(password)?);
+    }
+
+    let text = shared_config::config_to_toml(&document, key)?;
+    write_atomic(path, &text).await
 }
 
 /// Writes `contents` to `path` atomically (temp file + rename).
@@ -121,80 +185,239 @@ async fn write_atomic(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-/// Loads the config file at `path`, decrypting secrets in memory.
-pub async fn load_config(path: String, master_key: String) -> Result<Arc<AppConfig>> {
-    let config_path = PathBuf::from(&path);
-    if !config_path.is_file() {
-        anyhow::bail!("Config file does not exist: {}", path);
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::master_key::key_bytes;
+    use serde_json::json;
 
-    let contents = tokio::fs::read_to_string(&config_path).await?;
-    let mut config_value: Value = serde_json::from_str(&contents)?;
-    if !config_value.is_object() {
-        anyhow::bail!("Config file is not a JSON object: {}", path);
-    }
-    decrypt_secrets(&mut config_value, &master_key);
+    const TEST_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-    let mtime = file_mtime(&config_path).await?;
-    Ok(Arc::new(AppConfig {
-        value: config_value,
-        path: config_path,
-        mtime,
-    }))
-}
+    #[test]
+    fn schema_defaults_match_the_legacy_document() {
+        init_defaults().expect("install schema");
+        let defaults = nadeko_core::config::default_settings();
+        let legacy: Value =
+            serde_json::from_str(include_str!("../../../../assets/docs/default.json"))
+                .expect("parse legacy defaults");
 
-/// Loads the config at `path`, bootstrapping embedded defaults when missing.
-/// Returns `(config, first_run)`.
-pub async fn load_or_bootstrap(path: String, master_key: String) -> Result<(Arc<AppConfig>, bool)> {
-    match load_config(path.clone(), master_key.clone()).await {
-        Ok(app_config) => Ok((app_config, false)),
-        Err(e) => {
-            logger::warn(&format!(
-                "Can't load config at {}: {}; creating a default one",
-                path, e
-            ));
-            Ok((load_default_config(path, master_key).await?, true))
+        for (key, value) in legacy.as_object().expect("legacy defaults are an object") {
+            if key == "server_api_key" {
+                continue;
+            }
+            assert_eq!(
+                defaults.get(key),
+                Some(value),
+                "default mismatch for `{key}`"
+            );
         }
     }
-}
 
-/// Merges a JSON object encoded as text into `value`; non-objects rejected.
-pub fn merge_settings_json(value: &mut Value, settings_json: &str) -> Result<()> {
-    let patch: serde_json::Map<String, Value> = serde_json::from_str(settings_json)?;
-    for (k, v) in patch {
-        value[k] = v;
+    #[tokio::test]
+    async fn legacy_json_is_imported_once_and_kept_as_backup() {
+        init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .await
+            .expect("create config dir");
+        tokio::fs::write(
+            home.path().join("config.json"),
+            r#"{"server_host":"10.0.0.1","username":"bob","server_api_key":"plain","speed_limit":2.5}"#,
+        )
+        .await
+        .expect("write legacy config");
+
+        let key = key_bytes(TEST_KEY).expect("key");
+        assert!(
+            import_legacy(&config_path, Some(&key))
+                .await
+                .expect("import legacy")
+        );
+        assert!(home.path().join("config.json.bak").is_file());
+        assert!(!home.path().join("config.json").is_file());
+
+        let document = read_document(&config_path).await.expect("read document");
+        assert_eq!(document["server_host"], "10.0.0.1");
+        assert_eq!(document["username"], "bob");
+        assert_eq!(document["speed_limit"], 2.5);
+        assert!(
+            document["server_api_key"]
+                .as_str()
+                .expect("api key")
+                .starts_with("NDK:")
+        );
+
+        let loaded = load_config(config_path.to_string_lossy().into_owned(), Some(&key))
+            .await
+            .expect("load config");
+        assert_eq!(loaded.value["server_api_key"], "plain");
     }
-    Ok(())
-}
 
-/// Persists `settings` to `path`, hashing and encrypting secrets; written atomically.
-pub async fn save_config(path: &Path, settings: &Value, master_key: &str) -> Result<()> {
-    let mut new_settings = settings.clone();
-    protect_secrets(&mut new_settings, master_key)?;
-    let json_str = serde_json::to_string_pretty(&new_settings)?;
-    write_atomic(path, &json_str).await
-}
+    #[tokio::test]
+    async fn save_and_load_round_trip_secrets_arrays_and_passwords() {
+        init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        let key = key_bytes(TEST_KEY).expect("key");
 
-/// Writes the embedded default config to `path` (first run bootstrap).
-pub async fn load_default_config(path: String, master_key: String) -> Result<Arc<AppConfig>> {
-    let config_path = PathBuf::from(&path);
-    let mut config_value: Value = serde_json::from_str(DEFAULT_CONFIG_JSON)?;
-    if !config_value.is_object() {
-        anyhow::bail!("Embedded default config is not a JSON object");
+        let settings = json!({
+            "username": "alice",
+            "password": "secret",
+            "server_api_key": "api-key",
+            "speed_schedule": [
+                {
+                    "start_hour": 1,
+                    "start_minute": 2,
+                    "end_hour": 3,
+                    "end_minute": 4,
+                    "speed_limit": 5.0
+                }
+            ],
+            "accounts": [
+                {
+                    "host": "example.test",
+                    "port": 9090,
+                    "api_key": "account-key",
+                    "username": "carol",
+                    "label": "primary"
+                }
+            ]
+        });
+
+        save_config(&config_path, &settings, &key)
+            .await
+            .expect("save config");
+
+        let document = read_document(&config_path).await.expect("read document");
+        assert_eq!(document["speed_schedule"][0]["start_hour"], 1);
+        assert_eq!(document["accounts"][0]["host"], "example.test");
+        assert!(
+            document["accounts"][0]["api_key"]
+                .as_str()
+                .expect("account api key")
+                .starts_with("NDK:")
+        );
+        assert_ne!(document["password"], "secret");
+
+        let loaded = load_config(config_path.to_string_lossy().into_owned(), Some(&key))
+            .await
+            .expect("load config");
+        assert_eq!(loaded.value["server_api_key"], "api-key");
+        assert_eq!(loaded.value["accounts"][0]["api_key"], "account-key");
+        assert_eq!(loaded.value["speed_schedule"][0]["end_minute"], 4);
+        assert!(nadeko_core::security::is_valid_hash(
+            loaded.value["password"].as_str().expect("password")
+        ));
     }
-    // Blank the sample key; it must never be usable.
-    if config_value["server_api_key"].as_str() == Some(SAMPLE_API_KEY) {
-        config_value["server_api_key"] = Value::String(String::new());
+
+    #[test]
+    fn environment_mappings_target_flat_config_keys() {
+        init_defaults().expect("install schema");
+        for mapping in [
+            ("NADEKO_SERVER_HOST", "server_host"),
+            ("NADEKO_SERVER_API_KEY", "server_api_key"),
+            ("NADEKO_USERNAME", "username"),
+            ("NADEKO_PASSWORD", "password"),
+        ] {
+            assert!(
+                NADEKO_ENV.mappings.contains(&mapping),
+                "missing mapping for {mapping:?}"
+            );
+        }
+        assert!(
+            !NADEKO_ENV
+                .mappings
+                .iter()
+                .any(|(_, path)| *path == "server_port"),
+            "NADEKO_SERVER_PORT is resolved separately"
+        );
     }
-    protect_secrets(&mut config_value, &master_key)?;
 
-    let json_str = serde_json::to_string_pretty(&config_value)?;
-    write_atomic(&config_path, &json_str).await?;
+    #[test]
+    fn writable_settings_follow_the_schema() {
+        init_defaults().expect("install schema");
+        for key in [
+            "download_folder",
+            "speed_limit",
+            "speed_schedule",
+            "server_host",
+            "server_port",
+            "require_login",
+        ] {
+            assert!(is_writable_setting(key), "`{key}` should be writable");
+        }
+        for key in [
+            "server_api_key",
+            "password",
+            "username",
+            "theme_mode",
+            "accounts",
+            "retreat_to_tray",
+            "schema_version",
+            "unknown",
+        ] {
+            assert!(!is_writable_setting(key), "`{key}` should be rejected");
+        }
+    }
 
-    let mtime = file_mtime(&config_path).await?;
-    Ok(Arc::new(AppConfig {
-        value: config_value,
-        path: config_path,
-        mtime,
-    }))
+    #[test]
+    fn settings_responses_hide_secrets_devices_and_credentials() {
+        init_defaults().expect("install schema");
+        let value = serde_json::json!({
+            "download_folder": "/downloads",
+            "speed_limit": 2.0,
+            "server_api_key": "secret",
+            "username": "admin",
+            "password": "hash",
+            "theme_mode": 1,
+            "accounts": [{"host": "127.0.0.1", "api_key": "secret"}],
+        });
+
+        let settings = shared_config::strip_paths(&value, |path| {
+            shared_config::path_is_secret(path)
+                || shared_config::path_is_device(path)
+                || SERVER_MANAGED_KEYS.contains(&path)
+        });
+
+        assert_eq!(settings["download_folder"], "/downloads");
+        assert_eq!(settings["speed_limit"], 2.0);
+        for key in [
+            "server_api_key",
+            "username",
+            "password",
+            "theme_mode",
+            "accounts",
+        ] {
+            assert!(settings.get(key).is_none(), "`{key}` leaked");
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_config_falls_back_to_read_only_defaults() {
+        init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .await
+            .expect("create config dir");
+        tokio::fs::write(&config_path, "[[[not toml")
+            .await
+            .expect("write broken config");
+
+        let (config, first_run) =
+            load_or_bootstrap(config_path.to_string_lossy().into_owned(), None)
+                .await
+                .expect("bootstrap read-only defaults");
+
+        assert!(!first_run);
+        assert!(!config.writable);
+        assert_eq!(config.value["server_port"], 8080);
+        assert_eq!(
+            tokio::fs::read_to_string(&config_path)
+                .await
+                .expect("read config"),
+            "[[[not toml"
+        );
+    }
 }

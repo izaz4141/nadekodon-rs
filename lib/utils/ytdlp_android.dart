@@ -1,7 +1,8 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 
 class YtDlpAndroid {
@@ -18,7 +19,7 @@ class YtDlpAndroid {
       }
       return null;
     } catch (e) {
-      log('Error getting yt-dlp version: $e', isError: true);
+      log('Error getting yt-dlp version: $e', level: LogLevel.error);
       return null;
     }
   }
@@ -35,14 +36,17 @@ class YtDlpAndroid {
         final rawJson = jsonDecode(result);
         return _mapToYtdlQueryOutput(rawJson);
       } else {
-        log('Output from Chaquopy was null', isError: true);
+        log('Output from Chaquopy was null', level: LogLevel.error);
         return null;
       }
     } on PlatformException catch (e) {
-      log('Error running yt-dlp via Chaquopy: ${e.message}', isError: true);
+      log(
+        'Error running yt-dlp via Chaquopy: ${e.message}',
+        level: LogLevel.error,
+      );
       return null;
     } catch (e) {
-      log('Unexpected error running yt-dlp: $e', isError: true);
+      log('Unexpected error running yt-dlp: $e', level: LogLevel.error);
       return null;
     }
   }

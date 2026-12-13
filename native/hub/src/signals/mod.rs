@@ -320,7 +320,7 @@ pub struct NewApiKeyResponse {
     pub master_key: String,
 }
 
-/// Persists a settings patch into `config.json` (Rust owns all writes;
+/// Persists a settings patch into the config document (Rust owns all writes;
 /// works before the HTTP server starts).
 #[derive(Deserialize, DartSignal)]
 pub struct SaveLocalConfigRequest {
@@ -337,11 +337,12 @@ pub struct SaveLocalConfigResponse {
     pub success: bool,
 }
 
-/// Reads this device's `config.json`; Rust owns all file I/O.
+/// Reads this device's config; Rust owns all file I/O.
 #[derive(Deserialize, DartSignal)]
 pub struct LoadLocalConfigRequest {
     pub id: String,
     pub config_path: String,
+    pub master_key: Option<String>,
 }
 
 #[derive(Serialize, RustSignal)]

@@ -1,8 +1,7 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppSnackBar, AppTheme, SnackType;
 import 'package:flutter/services.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
-import 'package:nadekodon/ui/widgets/app_snackbar.dart';
 import 'package:nadekodon/ui/widgets/dialog/replace_file.dart';
 import 'package:nadekodon/ui/widgets/view/query_result_view.dart';
 import 'package:nadekodon/ui/widgets/view/query_view.dart';
@@ -132,10 +131,10 @@ class _AddDownloadDialogState extends State<_AddDownloadDialog> {
       return;
     }
 
-    final path = await IOServiceFactory.create().pickFile(
+    final file = await IOServiceFactory.create().pickFile(
       allowedExtensions: ['torrent'],
-      dialogTitle: "Open .torrent file",
     );
+    final path = file?.path;
     if (path == null || !mounted) return;
 
     setState(() {
@@ -184,7 +183,10 @@ class _AddDownloadDialogState extends State<_AddDownloadDialog> {
     final io = IOServiceFactory.create();
 
     if (widget.forceLocal) {
-      final configured = await io.getCurrentDownloadDir();
+      final result = await BridgeService.readLocalConfig(
+        '${await io.getConfigDir()}/config/config.toml',
+      );
+      final configured = result.settings?['download_folder'] as String? ?? '';
       final local =
           configured.isNotEmpty && await io.directoryExists(configured);
       final dir = local ? configured : await io.getDownloadsDir();

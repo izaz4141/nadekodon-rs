@@ -1,8 +1,9 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:io';
 
 import 'package:win32_registry/win32_registry.dart';
 
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/file_association/base.dart';
 
 /// Offers the running build to Windows as a handler for `.torrent` files and
@@ -52,7 +53,7 @@ class _FileAssociationNative implements FileAssociationService {
             command,
           );
     } catch (e) {
-      log('File association lookup failed: $e', isError: true);
+      log('File association lookup failed: $e', level: LogLevel.error);
       return false;
     }
   }
@@ -65,12 +66,12 @@ class _FileAssociationNative implements FileAssociationService {
       _registerTorrent(Platform.resolvedExecutable, command);
       _registerMagnet(Platform.resolvedExecutable, command);
     } catch (e, s) {
-      log('Failed to register file association: $e\n$s', isError: true);
+      log('Failed to register file association: $e\n$s', level: LogLevel.error);
       rethrow;
     }
 
     if (!isRegistered()) {
-      log('File association did not take effect', isError: true);
+      log('File association did not take effect', level: LogLevel.error);
     }
   }
 

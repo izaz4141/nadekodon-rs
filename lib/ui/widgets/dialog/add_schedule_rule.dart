@@ -1,7 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme, SpinBox;
 import 'package:nadekodon/utils/speed_scheduler.dart';
-import 'package:nadekodon/ui/widgets/components/double_spin_box.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
 
 class AddScheduleRuleDialog extends StatefulWidget {
   const AddScheduleRuleDialog({super.key});
@@ -48,7 +47,7 @@ class _AddScheduleRuleDialogState extends State<AddScheduleRuleDialog> {
               ],
             ),
             SizedBox(height: AppTheme.spaceLG * scale),
-            DoubleSpinBox(
+            SpinBox<double>(
               title: "Speed Limit (MB/s)",
               subtitle: "",
               valueListenable: _speedLimit,

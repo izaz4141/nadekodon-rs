@@ -1,6 +1,5 @@
-import 'package:flutter/material.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
-import 'package:nadekodon/ui/widgets/components/section_header.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme, SectionHeader;
 import 'package:nadekodon/utils/system_service.dart';
 
 class SystemInfo extends StatefulWidget {

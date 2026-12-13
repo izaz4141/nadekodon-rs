@@ -1,11 +1,13 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:nadekodon/models/account.dart';
 import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/io_service.dart';
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/rinf_service/signal_helper.dart';
 import 'package:nadekodon/utils/settings.dart';
 
@@ -51,11 +53,11 @@ mixin AuthHttpApi {
       } else {
         log(
           'Login failed: ${response.statusCode} ${response.body}',
-          isError: true,
+          level: LogLevel.error,
         );
       }
     } catch (e, stack) {
-      log('Login error: $e \n$stack', isError: true);
+      log('Login error: $e \n$stack', level: LogLevel.error);
     }
 
     return false;
@@ -84,7 +86,7 @@ mixin AuthHttpApi {
         }
       }
     } catch (e) {
-      log('Test login error: $e', isError: true);
+      log('Test login error: $e', level: LogLevel.error);
     }
     return null;
   }
@@ -132,11 +134,11 @@ mixin AuthHttpApi {
       }
       log(
         'Regen API-Key failed: ${response.statusCode} ${response.body}',
-        isError: true,
+        level: LogLevel.error,
       );
       return false;
     } catch (e) {
-      log("Regen API-Key failed: $e", isError: true);
+      log("Regen API-Key failed: $e", level: LogLevel.error);
       return false;
     }
   }
@@ -152,7 +154,7 @@ mixin AuthHttpApi {
         return data['hashed_text'] as String?;
       }
     } catch (e) {
-      log("Error hashing password: $e", isError: true);
+      log("Error hashing password: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -179,10 +181,10 @@ mixin AuthHttpApi {
       }
       log(
         'Change credentials failed: ${response.statusCode} ${response.body}',
-        isError: true,
+        level: LogLevel.error,
       );
     } catch (e) {
-      log("Change credentials error: $e", isError: true);
+      log("Change credentials error: $e", level: LogLevel.error);
     }
     return false;
   }
@@ -198,10 +200,10 @@ mixin AuthHttpApi {
       }
       log(
         'Verify password failed: ${response.statusCode} ${response.body}',
-        isError: true,
+        level: LogLevel.error,
       );
     } catch (e) {
-      log("Verify password error: $e", isError: true);
+      log("Verify password error: $e", level: LogLevel.error);
     }
     return false;
   }
@@ -217,7 +219,7 @@ mixin AuthHttpApi {
         return data['encrypted_key'] as String?;
       }
     } catch (e) {
-      log("Encrypt error: $e", isError: true);
+      log("Encrypt error: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -233,7 +235,7 @@ mixin AuthHttpApi {
         return data['decrypted_key'] as String?;
       }
     } catch (e) {
-      log("Decrypt error: $e", isError: true);
+      log("Decrypt error: $e", level: LogLevel.error);
     }
     return null;
   }

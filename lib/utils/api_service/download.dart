@@ -1,8 +1,9 @@
+import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
+
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:nadekodon/utils/logger.dart';
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 
 import 'http_client.dart';
@@ -104,7 +105,7 @@ mixin DownloadHttpApi {
         return _downloadListFromJson(data, fallbackId: requestId);
       }
     } catch (e) {
-      log("Error fetching list: $e", isError: true);
+      log("Error fetching list: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -225,7 +226,10 @@ mixin DownloadHttpApi {
 
                 final error = decoded['error'];
                 if (error != null) {
-                  log("Download list stream error: $error", isError: true);
+                  log(
+                    "Download list stream error: $error",
+                    level: LogLevel.error,
+                  );
                   return;
                 }
 
@@ -269,7 +273,7 @@ mixin DownloadHttpApi {
           if (e.statusCode == 404 || e.statusCode == 405) {
             log(
               "Download list stream unsupported; falling back to polling",
-              isError: true,
+              level: LogLevel.error,
             );
             forwardFallback();
             return;
@@ -278,7 +282,7 @@ mixin DownloadHttpApi {
           if (e.statusCode == 401 || e.statusCode == 403) {
             log(
               "Download list stream unauthorized (${e.statusCode})",
-              isError: true,
+              level: LogLevel.error,
             );
             controller.addError(e, stackTrace);
             await controller.close();
@@ -293,7 +297,7 @@ mixin DownloadHttpApi {
               e.statusCode != 429) {
             log(
               "Download list stream rejected (${e.statusCode})",
-              isError: true,
+              level: LogLevel.error,
             );
             controller.addError(e, stackTrace);
             await controller.close();
@@ -307,7 +311,7 @@ mixin DownloadHttpApi {
             await controller.close();
             return;
           }
-          log("Download list stream disconnected: $e", isError: true);
+          log("Download list stream disconnected: $e", level: LogLevel.error);
           attempt++;
         }
 
@@ -457,7 +461,7 @@ mixin DownloadHttpApi {
         );
       }
     } catch (e) {
-      log("Error fetching details: $e", isError: true);
+      log("Error fetching details: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -515,7 +519,7 @@ mixin DownloadHttpApi {
         return ids?.cast<String>();
       }
     } catch (e) {
-      log("Error adding download: $e", isError: true);
+      log("Error adding download: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -551,7 +555,7 @@ mixin DownloadHttpApi {
       );
       return response.statusCode == 200;
     } catch (e) {
-      log("Error sending action $action: $e", isError: true);
+      log("Error sending action $action: $e", level: LogLevel.error);
       return false;
     }
   }
@@ -575,7 +579,7 @@ mixin DownloadHttpApi {
             .toList();
       }
     } catch (e) {
-      log("Get categories error: $e", isError: true);
+      log("Get categories error: $e", level: LogLevel.error);
     }
     return null;
   }
@@ -594,7 +598,7 @@ mixin DownloadHttpApi {
       );
       return response.statusCode == 200;
     } catch (e) {
-      log("Update categories error: $e", isError: true);
+      log("Update categories error: $e", level: LogLevel.error);
     }
     return false;
   }

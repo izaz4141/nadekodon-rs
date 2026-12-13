@@ -1,10 +1,16 @@
-import 'src/io_service_base.dart';
-import 'src/io_service_stub.dart'
-    if (dart.library.io) 'src/io_service_native.dart'
-    if (dart.library.js_interop) 'src/io_service_wasm.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' as nadeko;
+import 'package:nadekodon/utils/platform_service.dart';
 
-export 'src/io_service_base.dart';
+export 'package:nadeko_ui/nadeko_ui.dart'
+    show IOService, PickFileResult, directoryPathFromUri;
 
 class IOServiceFactory {
-  static IOService create() => getIOService();
+  static final nadeko.IOService _instance = nadeko.createIOService(
+    picker: nadeko.createDefaultPickerIO(
+      isRemote: () => PlatformService().isRemote,
+    ),
+    settingsPrefix: 'nadekodon.settings.',
+  );
+
+  static nadeko.IOService create() => _instance;
 }

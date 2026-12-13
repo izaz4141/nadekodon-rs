@@ -1,11 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme, SectionHeader, SpinBox;
 import 'package:nadekodon/utils/io_service.dart';
 
 import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/speed_scheduler.dart';
-import 'package:nadekodon/ui/widgets/components/section_header.dart';
-import 'package:nadekodon/ui/theme/app_theme.dart';
-import 'package:nadekodon/ui/widgets/components/spin_box.dart';
 import 'package:nadekodon/ui/widgets/components/double_spin_box.dart';
 import 'package:nadekodon/ui/widgets/dialog/add_schedule_rule.dart';
 import 'package:nadekodon/ui/widgets/dialog/category_manager.dart';
@@ -50,10 +48,11 @@ class SettingsDM extends StatelessWidget {
                 iconSize: AppTheme.iconMD * AppTheme.spaceScale(context),
                 onPressed: () async {
                   final ioService = IOServiceFactory.create();
-                  String? selectedDirectory = await ioService
-                      .getDirectoryPath();
-                  if (selectedDirectory != null) {
-                    SettingsManager.downloadFolder.value = selectedDirectory;
+                  final uri = await ioService.pickDirectory(context);
+                  if (uri != null) {
+                    SettingsManager.downloadFolder.value = directoryPathFromUri(
+                      uri,
+                    );
                   }
                 },
               ),
@@ -202,7 +201,7 @@ class SettingsDM extends StatelessWidget {
           min: 0,
           max: 10,
         ),
-        DoubleSpinBox(
+        SpinBox<double>(
           title: "Seeding Ratio",
           subtitle: "Ratio of uploaded to downloaded data",
           valueListenable: SettingsManager.seedingRatio,

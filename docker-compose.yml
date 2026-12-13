@@ -20,8 +20,12 @@ services:
       - NADEKO_USERNAME=admin # Web UI login username - CHANGE IN PRODUCTION
       - NADEKO_PASSWORD=admin # Web UI login password - CHANGE IN PRODUCTION
       - NADEKO_LOG_LEVEL=warn # Minimum log level: debug, info, warn, or error
+      # - NADEKO_TRUSTED_PROXY=10.0.0.0/8 # Proxy IPs/CIDRs trusted for forwarded headers
+      # - NADEKO_FORWARDED_HEADER=auto # x-forwarded-for, x-real-ip, or forwarded
+      # - NADEKO_OTEL_SDK_DISABLED=true # Set to disable OpenTelemetry
+      # - NADEKO_OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 # OTLP collector
     volumes:
       - ./data/downloads:/home/nadeko/downloads # Downloaded files storage
-      - ./data/config:/home/nadeko/config # Application configuration (settings.json, etc.)
+      - ./data/config:/home/nadeko/config # config/config.toml and other app data
       - ./data/logs:/home/nadeko/logs # Server logs
     restart: unless-stopped
