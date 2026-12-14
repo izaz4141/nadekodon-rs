@@ -134,9 +134,11 @@ impl AuthBackend for NadekoAuth {
     }
 
     async fn revoke_refresh_token(&self, token: &str) -> Result<(), AuthError> {
-        let Some(db) = self.context.try_db().await else {
-            return Ok(());
-        };
+        let db = self
+            .context
+            .try_db()
+            .await
+            .ok_or_else(|| AuthError::Backend("database is not ready".to_string()))?;
 
         db.revoke_refresh_token(&sha256_hex(token))
             .await
