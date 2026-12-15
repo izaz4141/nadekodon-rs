@@ -45,6 +45,7 @@ class SettingsManager {
   static final concurrencyLimit = ValueNotifier<int>(3);
   static final downloadTimeout = ValueNotifier<int>(30);
   static final downloadRetries = ValueNotifier<int>(5);
+  static final downloadZipCacheTtl = ValueNotifier<int>(86400);
   static final seedingRatio = ValueNotifier<double>(1.0);
   static final seedingTime = ValueNotifier<int>(30);
   static final stalledTime = ValueNotifier<int>(30);
@@ -242,6 +243,8 @@ class SettingsManager {
         json['download_timeout'] ?? defaults['download_timeout'];
     downloadRetries.value =
         json['download_retries'] ?? defaults['download_retries'];
+    downloadZipCacheTtl.value =
+        json['download_zip_cache_ttl'] ?? defaults['download_zip_cache_ttl'];
 
     seedingRatio.value = (json['seeding_ratio'] ?? defaults['seeding_ratio'])
         .toDouble();
@@ -287,6 +290,7 @@ class SettingsManager {
     'download_timeout': downloadTimeout.value,
     'stalled_time': stalledTime.value,
     'download_retries': downloadRetries.value,
+    'download_zip_cache_ttl': downloadZipCacheTtl.value,
     'seeding_ratio': seedingRatio.value,
     'seeding_time': seedingTime.value,
     'theme_mode': themeMode.value.index,
@@ -375,6 +379,7 @@ class SettingsManager {
     add(concurrencyLimit, 'concurrency_limit');
     add(downloadTimeout, 'download_timeout');
     add(downloadRetries, 'download_retries');
+    add(downloadZipCacheTtl, 'download_zip_cache_ttl');
     add(seedingRatio, 'seeding_ratio');
     add(seedingTime, 'seeding_time');
     add(stalledTime, 'stalled_time');
@@ -464,6 +469,7 @@ class SettingsManager {
     downloadTimeout.value = defaults['download_timeout'] ?? 30;
     stalledTime.value = defaults['stalled_time'] ?? 30;
     downloadRetries.value = defaults['download_retries'] ?? 5;
+    downloadZipCacheTtl.value = defaults['download_zip_cache_ttl'] ?? 86400;
     seedingRatio.value = (defaults['seeding_ratio'] ?? 1.0).toDouble();
     seedingTime.value = defaults['seeding_time'] ?? 30;
 

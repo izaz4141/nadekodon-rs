@@ -4,7 +4,8 @@ use futures_util::stream;
 use http_body_util::BodyExt;
 use librqbit::AddTorrent;
 use multer::Multipart;
-use nadekodon_core::utils::{logger, url::resolve_torrent_info};
+use nadeko_core::url::resolve_torrent_info;
+use nadekodon_core::utils::logger;
 use serde::Serialize;
 use std::path::PathBuf;
 use utoipa::ToSchema;
@@ -436,7 +437,7 @@ pub async fn torrents_add(
     };
 
     for url in urls {
-        let url_info = match nadekodon_core::utils::url::get_url_info(
+        let url_info = match nadeko_core::url::get_url_info(
             state.context.dm().await.client.clone(),
             &url,
             cookie.clone(),

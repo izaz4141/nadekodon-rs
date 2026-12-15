@@ -8,7 +8,7 @@ use nadekodon_server::{
     security::check_api_key,
     server::{
         AppState, SharedState, normalize_secret, resolve_api_key, resolve_password,
-        resolve_username, run_server,
+        resolve_username, run_server, zip_cache_ttl,
     },
 };
 use ncore::app_context::AppContext;
@@ -373,6 +373,7 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
             Arc::new(RwLock::new(api_key)),
             Arc::new(RwLock::new(username)),
             Arc::new(RwLock::new(password)),
+            zip_cache_ttl(&cfg),
             restart_signal.clone(),
             shutdown_signal.clone(),
             Arc::new(AtomicBool::new(false)),

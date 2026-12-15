@@ -147,7 +147,7 @@ async fn run() {
     };
 
     logger::debug("Building HTTP client...");
-    let client = ncore::utils::url::build_browser_client().await;
+    let client = nadeko_core::url::build_browser_client().await;
     logger::debug("HTTP client built");
 
     let settings = DMSettings {
@@ -240,6 +240,7 @@ async fn run() {
         api_key,
         username,
         password,
+        server::zip_cache_ttl(&initial_config),
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(AtomicBool::new(false)),

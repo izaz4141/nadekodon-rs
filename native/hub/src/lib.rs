@@ -32,7 +32,7 @@ async fn main() {
         panic!("install config defaults: {error}");
     }
 
-    let rclient = cutils::url::build_browser_client().await;
+    let rclient = nadeko_core::url::build_browser_client().await;
 
     let settings = DMSettings {
         speed_limit: 0,

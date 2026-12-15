@@ -7,11 +7,11 @@ use crate::utils::{
     helper::calc_speed,
     logger,
     types::{DMSettings, DownloadInfo, DownloadState, DownloadType},
-    url::get_url_info,
 };
 pub use manager::DownloadManager;
 
 use anyhow::{Result, anyhow};
+use nadeko_core::url::get_url_info;
 use reqwest::Client;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

@@ -44,20 +44,16 @@ pub async fn handle_proxy_image(
             .into_response();
     }
     let client = &state.context.dm().await.client.clone();
-    let info = match nadekodon_core::utils::url::get_url_info(
-        client.clone(),
-        parsed_url.as_str(),
-        None,
-        None,
-        None,
-    )
-    .await
-    {
-        Ok(i) => i,
-        Err(_) => {
-            return (axum::http::StatusCode::BAD_REQUEST, "Cant reach image url").into_response();
-        }
-    };
+    let info =
+        match nadeko_core::url::get_url_info(client.clone(), parsed_url.as_str(), None, None, None)
+            .await
+        {
+            Ok(i) => i,
+            Err(_) => {
+                return (axum::http::StatusCode::BAD_REQUEST, "Cant reach image url")
+                    .into_response();
+            }
+        };
     let content_type = match info.content_type {
         Some(ct) => ct,
         None => {

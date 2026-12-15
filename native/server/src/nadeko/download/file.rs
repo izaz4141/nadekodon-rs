@@ -2,15 +2,43 @@ use crate::server::SharedState;
 use axum::{
     body::Body,
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{StatusCode, header},
     response::IntoResponse,
 };
+use nadeko_server::attachment;
 use nadekodon_core::utils::{logger, types::DownloadState};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 use tower_http::services::fs::ServeFile;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
+
+fn download_filename(path: &FsPath) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download")
+        .to_string()
+}
+
+async fn single_file_in(dir: &FsPath) -> std::io::Result<Option<PathBuf>> {
+    let mut entries = tokio::fs::read_dir(dir).await?;
+    let mut found: Option<PathBuf> = None;
+
+    while let Some(entry) = entries.next_entry().await? {
+        if found.is_some() {
+            return Ok(None);
+        }
+
+        let path = entry.path();
+        if path.is_file() {
+            found = Some(path);
+        } else {
+            return Ok(None);
+        }
+    }
+
+    Ok(found)
+}
 
 #[derive(Deserialize, ToSchema, IntoParams)]
 #[into_params(parameter_in = Path)]
@@ -71,75 +99,33 @@ pub async fn handle_download_file(
     }
 
     let (serve_path, filename) = if path.is_dir() {
-        let (temp_file, temp_path) = match tempfile::NamedTempFile::new() {
-            Ok(tf) => {
-                let path = tf.path().to_path_buf();
-                (tf, path)
+        match single_file_in(&path).await {
+            Ok(Some(file)) => {
+                let filename = download_filename(&file);
+                (file, filename)
             }
+            Ok(None) => match state.zip_cache.get_or_build(uuid, &path).await {
+                Ok(artifact) => (artifact.path, artifact.filename),
+                Err(e) => {
+                    logger::error(&format!("Failed to zip directory {:?}: {}", path, e));
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to zip directory")
+                        .into_response();
+                }
+            },
             Err(e) => {
-                logger::error(&format!("Failed to create temp file: {}", e));
+                logger::error(&format!("Failed to read directory {:?}: {}", path, e));
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to create temp file",
+                    "Failed to read directory",
                 )
                     .into_response();
             }
-        };
-
-        let path_clone = path.clone();
-        let zip_res = tokio::task::spawn_blocking(move || {
-            use std::io::Seek;
-            let mut file = temp_file.reopen()?;
-            let mut zip = zip::ZipWriter::new(&mut file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-
-            for entry in walkdir::WalkDir::new(&path_clone) {
-                let entry = entry?;
-                let entry_path = entry.path();
-                let name = entry_path.strip_prefix(&path_clone).unwrap();
-
-                if entry_path.is_file() {
-                    zip.start_file(name.to_string_lossy(), options)?;
-                    let mut f = std::fs::File::open(entry_path)?;
-                    std::io::copy(&mut f, &mut zip)?;
-                } else if !name.as_os_str().is_empty() {
-                    zip.add_directory(name.to_string_lossy(), options)?;
-                }
-            }
-            zip.finish()?;
-            file.rewind()?;
-            Ok::<tempfile::NamedTempFile, anyhow::Error>(temp_file)
-        })
-        .await;
-
-        let _temp_file = match zip_res {
-            Ok(Ok(tf)) => tf,
-            Ok(Err(e)) => {
-                logger::error(&format!("Failed to zip directory {:?}: {}", path, e));
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to zip directory")
-                    .into_response();
-            }
-            Err(e) => {
-                logger::error(&format!("Zip task panicked for {:?}: {}", path, e));
-                return (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-                    .into_response();
-            }
-        };
-
-        let dir_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("download");
-        let zip_filename = format!("{}.zip", dir_name);
-        (temp_path, zip_filename)
-    } else {
-        let filename = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("download")
-            .to_string();
+        }
+    } else if path.is_file() {
+        let filename = download_filename(&path);
         (path, filename)
+    } else {
+        return (StatusCode::NOT_FOUND, "File not found on disk").into_response();
     };
 
     let mut svc = ServeFile::new(&serve_path);
@@ -152,10 +138,28 @@ pub async fn handle_download_file(
     };
 
     let mut res = res.map(Body::new);
-    res.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename)).unwrap(),
-    );
+    res.headers_mut()
+        .insert(header::CONTENT_DISPOSITION, attachment::header(&filename));
 
     res.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn detects_single_file_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(single_file_in(dir.path()).await.expect("read"), None);
+
+        std::fs::write(dir.path().join("episode.mkv"), b"video").expect("write");
+        assert_eq!(
+            single_file_in(dir.path()).await.expect("read"),
+            Some(dir.path().join("episode.mkv"))
+        );
+
+        std::fs::write(dir.path().join("episode.srt"), b"subs").expect("write");
+        assert_eq!(single_file_in(dir.path()).await.expect("read"), None);
+    }
 }

@@ -7,7 +7,7 @@ edition = "2024"
 path = "src/lib.rs"
 
 [dependencies]
-nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.3" }
+nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.5", features = ["torrent"] }
 serde = { version = "1.0.219", features = ["derive"] }
 tokio = { version = "1.50.0", features = ["full"] }
 reqwest = { version = "0.12.23", features = ["json", "stream", "gzip", "brotli", "deflate", "http2", "rustls-tls", "blocking", "cookies"] }
@@ -23,7 +23,6 @@ utoipa = { version = "5.4.0", features = ["macros"] }
 sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio"] }
 librqbit = "8.1.1"
 hex = "0.4.3"
-percent-encoding = "2.3.2"
 semver = "1.0.27"
 
 [dev-dependencies]

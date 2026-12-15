@@ -13,6 +13,7 @@
   "concurrency_limit": 3,
   "download_timeout": 30,
   "download_retries": 5,
+  "download_zip_cache_ttl": 86400,
   "seeding_ratio": 1.0,
   "seeding_time": 30,
   "stalled_time": 30,

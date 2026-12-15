@@ -11,9 +11,11 @@ use axum::{Router, middleware, routing::get};
 use axum_extra::extract::CookieJar;
 use axum_tracing_opentelemetry::middleware::{OtelAxumLayer, OtelInResponseLayer};
 use nadeko_core::security;
+use nadeko_server::attachment::ZipCache;
 use nadeko_server::auth::AuthState;
 use std::env;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -29,6 +31,7 @@ pub fn get_logs_dir() -> String {
 #[derive(Clone)]
 pub struct AppState {
     pub context: Arc<AppContext>,
+    pub zip_cache: Arc<ZipCache>,
     pub api_key: Arc<RwLock<String>>,
     pub username: Arc<RwLock<String>>,
     pub password: Arc<RwLock<String>>,
@@ -48,6 +51,7 @@ impl AppState {
         api_key: Arc<RwLock<String>>,
         username: Arc<RwLock<String>>,
         password: Arc<RwLock<String>>,
+        zip_cache_ttl: Option<Duration>,
         restart_signal: Arc<Notify>,
         shutdown_signal: Arc<Notify>,
         restart_requested: Arc<AtomicBool>,
@@ -59,8 +63,16 @@ impl AppState {
             username.clone(),
             password.clone(),
         );
+        let zip_cache = Arc::new(
+            ZipCache::new(
+                PathBuf::from(utils::paths::data_dir()).join("cache/download-zips"),
+                zip_cache_ttl,
+            )
+            .expect("create download archive cache"),
+        );
         Arc::new(Self {
             context,
+            zip_cache,
             api_key,
             username,
             password,
@@ -73,6 +85,13 @@ impl AppState {
             version: Arc::new(RwLock::new(None)),
         })
     }
+}
+
+/// Resolves the download archive cache TTL from the configured seconds.
+pub fn zip_cache_ttl(config: &serde_json::Value) -> Option<Duration> {
+    config["download_zip_cache_ttl"]
+        .as_u64()
+        .map(Duration::from_secs)
 }
 
 pub fn normalize_secret(s: &str) -> &str {
