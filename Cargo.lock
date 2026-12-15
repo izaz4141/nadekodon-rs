@@ -2464,7 +2464,7 @@ dependencies = [
 [[package]]
 name = "nadeko-core"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.5#bc38a147e955f612aa640ec57e30cbe1d9cf9c4a"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.6#ff64c0fa4af7315f00d031d9e159f0bf316e1611"
 dependencies = [
  "aes",
  "aes-gcm-siv",
@@ -2497,7 +2497,7 @@ dependencies = [
 [[package]]
 name = "nadeko-server"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.5#bc38a147e955f612aa640ec57e30cbe1d9cf9c4a"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.6#ff64c0fa4af7315f00d031d9e159f0bf316e1611"
 dependencies = [
  "anyhow",
  "axum",
