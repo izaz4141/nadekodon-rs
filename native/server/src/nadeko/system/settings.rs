@@ -1,5 +1,5 @@
 use crate::response::{json_error, json_ok};
-use crate::server::{SharedState, nadeko_home};
+use crate::server::{SharedState, nadeko_home, zip_cache_ttl};
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use nadeko_core::config::{path_is_device, path_is_secret, prune_empty, strip_paths};
 use nadekodon_core::utils::config::{SERVER_MANAGED_KEYS, is_writable_setting};
@@ -75,6 +75,8 @@ pub async fn handle_update_settings(
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to save settings")
             .into_response();
     }
+
+    state.zip_cache.set_ttl(zip_cache_ttl(&cfg)).await;
 
     json_ok().into_response()
 }

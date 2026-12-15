@@ -220,10 +220,14 @@ pub async fn run_server(
 
 pub async fn run_server_loop(state: SharedState) {
     loop {
-        let port = {
+        let (port, cache_ttl) = {
             let config = state.context.cfg().await;
-            config.value["server_port"].as_u64().unwrap_or(8080) as u16
+            (
+                config.value["server_port"].as_u64().unwrap_or(8080) as u16,
+                zip_cache_ttl(&config.value),
+            )
         };
+        state.zip_cache.set_ttl(cache_ttl).await;
         match env::var("NADEKO_SERVER_PORT")
             .ok()
             .and_then(|p| p.parse::<u16>().ok())

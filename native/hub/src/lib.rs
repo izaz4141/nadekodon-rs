@@ -63,7 +63,10 @@ async fn main() {
     ));
     spawn(utils::server::handle_decrypt_request());
     spawn(utils::server::handle_encrypt_request());
-    spawn(utils::server::handle_save_local_config(context.clone()));
+    spawn(utils::server::handle_save_local_config(
+        context.clone(),
+        state_slot.clone(),
+    ));
     spawn(utils::server::handle_load_local_config());
     spawn(utils::server::start_server_listener(
         context.clone(),

@@ -122,7 +122,7 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
 }
 
 /// Persists a settings patch sent by Dart into the config document.
-pub async fn handle_save_local_config(context: Arc<AppContext>) {
+pub async fn handle_save_local_config(context: Arc<AppContext>, state_slot: ServerStateSlot) {
     let receiver = SaveLocalConfigRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
@@ -167,6 +167,9 @@ pub async fn handle_save_local_config(context: Arc<AppContext>) {
                 false
             }
         };
+        if success && let Some(state) = state_slot.read().await.clone() {
+            state.zip_cache.set_ttl(zip_cache_ttl(&cfg)).await;
+        }
         SaveLocalConfigResponse {
             id: msg.id,
             success,
