@@ -5,6 +5,7 @@ use axum::{
     http::{StatusCode, header},
     response::IntoResponse,
 };
+use http_body_util::BodyExt;
 use nadeko_server::attachment;
 use nadekodon_core::utils::{logger, types::DownloadState};
 use serde::Deserialize;
@@ -98,14 +99,18 @@ pub async fn handle_download_file(
         return (StatusCode::NOT_FOUND, "File not found on disk").into_response();
     }
 
-    let (serve_path, filename) = if path.is_dir() {
+    let (serve_path, filename, archive) = if path.is_dir() {
         match single_file_in(&path).await {
             Ok(Some(file)) => {
                 let filename = download_filename(&file);
-                (file, filename)
+                (file, filename, None)
             }
             Ok(None) => match state.zip_cache.get_or_build(uuid, &path).await {
-                Ok(artifact) => (artifact.path, artifact.filename),
+                Ok(artifact) => (
+                    artifact.path().to_path_buf(),
+                    artifact.filename().to_string(),
+                    Some(artifact),
+                ),
                 Err(e) => {
                     logger::error(&format!("Failed to zip directory {:?}: {}", path, e));
                     return (StatusCode::INTERNAL_SERVER_ERROR, "Failed to zip directory")
@@ -123,7 +128,7 @@ pub async fn handle_download_file(
         }
     } else if path.is_file() {
         let filename = download_filename(&path);
-        (path, filename)
+        (path, filename, None)
     } else {
         return (StatusCode::NOT_FOUND, "File not found on disk").into_response();
     };
@@ -137,7 +142,17 @@ pub async fn handle_download_file(
         }
     };
 
-    let mut res = res.map(Body::new);
+    let (parts, body) = res.map(Body::new).into_parts();
+    // The archive must outlive the response body, not just this handler: the
+    // body streams from the file after the handler has returned.
+    let body = match archive {
+        Some(artifact) => Body::new(body.map_frame(move |frame| {
+            let _ = &artifact;
+            frame
+        })),
+        None => body,
+    };
+    let mut res = axum::http::Response::from_parts(parts, body);
     res.headers_mut()
         .insert(header::CONTENT_DISPOSITION, attachment::header(&filename));
 
