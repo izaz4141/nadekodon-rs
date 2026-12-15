@@ -76,7 +76,8 @@ pub async fn handle_update_settings(
             .into_response();
     }
 
-    state.zip_cache.set_ttl(zip_cache_ttl(&cfg)).await;
+    let config = state.context.cfg().await;
+    state.zip_cache.set_ttl(zip_cache_ttl(&config.value)).await;
 
     json_ok().into_response()
 }

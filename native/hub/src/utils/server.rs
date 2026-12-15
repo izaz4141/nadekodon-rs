@@ -168,7 +168,8 @@ pub async fn handle_save_local_config(context: Arc<AppContext>, state_slot: Serv
             }
         };
         if success && let Some(state) = state_slot.read().await.clone() {
-            state.zip_cache.set_ttl(zip_cache_ttl(&cfg)).await;
+            let config = state.context.cfg().await;
+            state.zip_cache.set_ttl(zip_cache_ttl(&config.value)).await;
         }
         SaveLocalConfigResponse {
             id: msg.id,
