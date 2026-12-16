@@ -1,5 +1,5 @@
 use crate::response::{json_error, json_ok};
-use crate::server::{SharedState, nadeko_home, zip_cache_ttl};
+use crate::server::{SharedState, apply_zip_cache_ttl, nadeko_home, zip_cache_ttl};
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use nadeko_core::config::{path_is_device, path_is_secret, prune_empty, strip_paths};
 use nadekodon_core::utils::config::{SERVER_MANAGED_KEYS, is_writable_setting};
@@ -77,7 +77,7 @@ pub async fn handle_update_settings(
     }
 
     let config = state.context.cfg().await;
-    state.zip_cache.set_ttl(zip_cache_ttl(&config.value)).await;
+    apply_zip_cache_ttl(&state, zip_cache_ttl(&config.value)).await;
 
     json_ok().into_response()
 }

@@ -7,8 +7,8 @@ use nadekodon_server::{
     qbittorrent::get_router,
     security::check_api_key,
     server::{
-        AppState, SharedState, normalize_secret, resolve_api_key, resolve_password,
-        resolve_username, run_server, zip_cache_ttl,
+        AppState, SharedState, apply_zip_cache_ttl, normalize_secret, resolve_api_key,
+        resolve_password, resolve_username, run_server, zip_cache_ttl,
     },
 };
 use ncore::app_context::AppContext;
@@ -169,7 +169,7 @@ pub async fn handle_save_local_config(context: Arc<AppContext>, state_slot: Serv
         };
         if success && let Some(state) = state_slot.read().await.clone() {
             let config = state.context.cfg().await;
-            state.zip_cache.set_ttl(zip_cache_ttl(&config.value)).await;
+            apply_zip_cache_ttl(&state, zip_cache_ttl(&config.value)).await;
         }
         SaveLocalConfigResponse {
             id: msg.id,

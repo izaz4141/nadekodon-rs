@@ -94,6 +94,13 @@ pub fn zip_cache_ttl(config: &serde_json::Value) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+/// Updates the archive cache TTL only when its effective value changes.
+pub async fn apply_zip_cache_ttl(state: &SharedState, ttl: Option<Duration>) {
+    if state.zip_cache.ttl() != nadeko_server::attachment::effective_ttl(ttl) {
+        state.zip_cache.set_ttl(ttl).await;
+    }
+}
+
 pub fn normalize_secret(s: &str) -> &str {
     let s = s.trim();
 
@@ -227,7 +234,7 @@ pub async fn run_server_loop(state: SharedState) {
                 zip_cache_ttl(&config.value),
             )
         };
-        state.zip_cache.set_ttl(cache_ttl).await;
+        apply_zip_cache_ttl(&state, cache_ttl).await;
         match env::var("NADEKO_SERVER_PORT")
             .ok()
             .and_then(|p| p.parse::<u16>().ok())
