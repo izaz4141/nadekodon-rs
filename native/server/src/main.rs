@@ -234,13 +234,20 @@ async fn run() {
     let api_key = Arc::new(RwLock::new(api_key));
     let username = Arc::new(RwLock::new(username));
     let password = Arc::new(RwLock::new(password));
+    let zip_cache_ttl = match server::zip_cache_ttl(&initial_config) {
+        Ok(ttl) => ttl,
+        Err(error) => {
+            logger::error(&format!("Invalid download archive cache TTL: {error}"));
+            None
+        }
+    };
 
     let state = server::AppState::new(
         context,
         api_key,
         username,
         password,
-        server::zip_cache_ttl(&initial_config),
+        zip_cache_ttl,
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(AtomicBool::new(false)),

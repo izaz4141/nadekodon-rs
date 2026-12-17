@@ -55,6 +55,13 @@ pub async fn handle_update_settings(
         }
     }
 
+    let cache_ttl = match zip_cache_ttl(&cfg) {
+        Ok(ttl) => ttl,
+        Err(error) => {
+            return json_error(StatusCode::BAD_REQUEST, error.to_string()).into_response();
+        }
+    };
+
     let dm_settings = DMSettings {
         speed_limit: cfg["speed_limit"].as_u64().unwrap_or(0),
         concurrency_limit: cfg["concurrency_limit"].as_u64().unwrap_or(3) as u8,
@@ -76,8 +83,7 @@ pub async fn handle_update_settings(
             .into_response();
     }
 
-    let config = state.context.cfg().await;
-    apply_zip_cache_ttl(&state, zip_cache_ttl(&config.value)).await;
+    apply_zip_cache_ttl(&state, cache_ttl).await;
 
     json_ok().into_response()
 }

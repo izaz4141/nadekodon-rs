@@ -9,3 +9,4 @@ pub mod settings;
 pub mod types;
 pub mod version;
 pub mod ytdlp;
+pub mod zip_cache;

@@ -169,7 +169,12 @@ pub async fn handle_save_local_config(context: Arc<AppContext>, state_slot: Serv
         };
         if success && let Some(state) = state_slot.read().await.clone() {
             let config = state.context.cfg().await;
-            apply_zip_cache_ttl(&state, zip_cache_ttl(&config.value)).await;
+            match zip_cache_ttl(&config.value) {
+                Ok(ttl) => apply_zip_cache_ttl(&state, ttl).await,
+                Err(error) => {
+                    logger::error(&format!("Invalid download archive cache TTL: {error}"));
+                }
+            }
         }
         SaveLocalConfigResponse {
             id: msg.id,
@@ -371,13 +376,20 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         let restart_signal = Arc::new(Notify::new());
         let shutdown_signal = Arc::new(Notify::new());
         let shutdown_requested = Arc::new(AtomicBool::new(false));
+        let zip_cache_ttl = match zip_cache_ttl(&cfg) {
+            Ok(ttl) => ttl,
+            Err(error) => {
+                logger::error(&format!("Invalid download archive cache TTL: {error}"));
+                None
+            }
+        };
 
         let state = AppState::new(
             context.clone(),
             Arc::new(RwLock::new(api_key)),
             Arc::new(RwLock::new(username)),
             Arc::new(RwLock::new(password)),
-            zip_cache_ttl(&cfg),
+            zip_cache_ttl,
             restart_signal.clone(),
             shutdown_signal.clone(),
             Arc::new(AtomicBool::new(false)),

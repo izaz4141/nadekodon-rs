@@ -88,10 +88,8 @@ impl AppState {
 }
 
 /// Resolves the download archive cache TTL from the configured seconds.
-pub fn zip_cache_ttl(config: &serde_json::Value) -> Option<Duration> {
-    config["download_zip_cache_ttl"]
-        .as_u64()
-        .map(Duration::from_secs)
+pub fn zip_cache_ttl(config: &serde_json::Value) -> anyhow::Result<Option<Duration>> {
+    utils::zip_cache::duration(config)
 }
 
 /// Updates the archive cache TTL only when its effective value changes.
@@ -229,10 +227,15 @@ pub async fn run_server_loop(state: SharedState) {
     loop {
         let (port, cache_ttl) = {
             let config = state.context.cfg().await;
-            (
-                config.value["server_port"].as_u64().unwrap_or(8080) as u16,
-                zip_cache_ttl(&config.value),
-            )
+            let port = config.value["server_port"].as_u64().unwrap_or(8080) as u16;
+            let cache_ttl = match zip_cache_ttl(&config.value) {
+                Ok(ttl) => ttl,
+                Err(error) => {
+                    utils::logger::error(&format!("Invalid download archive cache TTL: {error}"));
+                    None
+                }
+            };
+            (port, cache_ttl)
         };
         apply_zip_cache_ttl(&state, cache_ttl).await;
         match env::var("NADEKO_SERVER_PORT")

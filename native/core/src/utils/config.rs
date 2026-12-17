@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use crate::utils::logger;
+use crate::utils::{logger, zip_cache};
 use anyhow::{Result, bail};
 use nadeko_core::config::{self as shared_config, AppConfig};
 use nadeko_core::master_key::KeyBytes;
@@ -58,7 +58,9 @@ pub fn is_writable_setting(path: &str) -> bool {
 
 /// Loads the config file at `path`, decrypting secrets in memory.
 pub async fn load_config(path: String, key: Option<&KeyBytes>) -> Result<Arc<AppConfig>> {
-    shared_config::load_config(path, key).await
+    let config = shared_config::load_config(path, key).await?;
+    zip_cache::validate(&config.value)?;
+    Ok(config)
 }
 
 /// Loads the config at `path`, importing legacy JSON or bootstrapping embedded
@@ -70,7 +72,7 @@ pub async fn load_or_bootstrap(
     let config_path = PathBuf::from(&path);
 
     if config_path.is_file() {
-        match shared_config::load_config(path.clone(), key).await {
+        match load_config(path.clone(), key).await {
             Ok(config) => return Ok((config, false)),
             Err(error) if shared_config::is_unusable_config(&error) => {
                 let mtime = shared_config::config_file_mtime(&config_path)
@@ -92,9 +94,7 @@ pub async fn load_or_bootstrap(
                 "Imported the legacy config into {}",
                 config_path.display()
             ));
-            return shared_config::load_config(path, key)
-                .await
-                .map(|config| (config, true));
+            return load_config(path, key).await.map(|config| (config, true));
         }
         Ok(false) => {}
         Err(error) => logger::warn(&format!("Could not import the legacy config: {error}")),
@@ -155,11 +155,14 @@ pub fn merge_settings_json(value: &mut Value, settings_json: &str) -> Result<()>
 /// Reads the on-disk TOML document without decrypting secrets.
 pub async fn read_document(path: &Path) -> Result<Value> {
     let contents = tokio::fs::read_to_string(path).await?;
-    Ok(toml::from_str(&contents)?)
+    let document: Value = toml::from_str(&contents)?;
+    zip_cache::validate(&document)?;
+    Ok(document)
 }
 
 /// Persists `settings` to `path`, hashing passwords and encrypting secrets.
 pub async fn save_config(path: &Path, settings: &Value, key: &KeyBytes) -> Result<()> {
+    zip_cache::validate(settings)?;
     let mut document = settings.clone();
     if let Some(password) = document.get("password").and_then(Value::as_str)
         && !password.is_empty()
@@ -418,6 +421,49 @@ mod tests {
                 .await
                 .expect("read config"),
             "[[[not toml"
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_zip_cache_ttl_is_rejected_on_save_and_load() {
+        init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        let key = key_bytes(TEST_KEY).expect("key");
+        let oversized = zip_cache::MAX_DOWNLOAD_ZIP_CACHE_TTL_SECS + 1;
+
+        let save_error = save_config(
+            &config_path,
+            &json!({ zip_cache::DOWNLOAD_ZIP_CACHE_TTL_KEY: oversized }),
+            &key,
+        )
+        .await
+        .expect_err("oversized ttl must not be saved");
+        assert!(
+            save_error
+                .to_string()
+                .contains(zip_cache::DOWNLOAD_ZIP_CACHE_TTL_KEY)
+        );
+        assert!(!config_path.exists());
+
+        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .await
+            .expect("create config dir");
+        tokio::fs::write(
+            &config_path,
+            format!("{} = {oversized}\n", zip_cache::DOWNLOAD_ZIP_CACHE_TTL_KEY),
+        )
+        .await
+        .expect("write config");
+
+        let load_error = load_config(config_path.to_string_lossy().into_owned(), Some(&key))
+            .await
+            .map(|_| ())
+            .expect_err("oversized ttl must not load");
+        assert!(
+            load_error
+                .to_string()
+                .contains(zip_cache::DOWNLOAD_ZIP_CACHE_TTL_KEY)
         );
     }
 }
