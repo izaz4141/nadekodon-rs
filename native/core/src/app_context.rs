@@ -166,7 +166,11 @@ impl AppContext {
         if canonical_source.starts_with(&canonical_cache)
             || canonical_cache.starts_with(&canonical_source)
         {
-            anyhow::bail!("download source overlaps the archive cache directory");
+            anyhow::bail!(
+                "download source {} overlaps the download archive cache {}",
+                canonical_source.display(),
+                canonical_cache.display()
+            );
         }
         archive_cache.cache.get_or_build(id, source).await
     }
@@ -202,29 +206,25 @@ impl AppContext {
         Ok(is_first_run)
     }
 
-    /// Current config, reloaded from disk when externally modified.
-    pub async fn cfg(&self) -> Arc<AppConfig> {
-        let current = self
-            .config
-            .read()
-            .await
+    /// Reloads the cached config when the file changed on disk. The caller
+    /// must hold the config write lock so the refreshed snapshot is shared by
+    /// every reader and writer.
+    async fn reload_if_changed(&self, slot: &mut Option<Arc<AppConfig>>) -> Arc<AppConfig> {
+        let current = slot
             .clone()
             .unwrap_or_else(|| panic!("No config loaded; call init_config first"));
-        let current_path = current.path.clone();
-        let current_mtime = current.mtime;
+        let current_path = current.path.to_string_lossy().into_owned();
 
-        let observed_mtime = config_file_mtime(&current_path).await;
+        let observed_mtime = config_file_mtime(&current.path).await;
 
         let need_reload = match observed_mtime {
-            Some(mtime) => mtime != current_mtime,
+            Some(mtime) => mtime != current.mtime,
             None => {
                 // The rejected file is gone; forget the cached rejection so a
                 // file that reappears is loaded again.
-                if !current.writable && current_mtime != 0 {
-                    let refreshed =
-                        readonly_default_config(current_path.to_string_lossy().into_owned(), 0);
-                    let mut write = self.config.write().await;
-                    *write = Some(refreshed.clone());
+                if !current.writable && current.mtime != 0 {
+                    let refreshed = readonly_default_config(current_path, 0);
+                    *slot = Some(refreshed.clone());
                     self.apply_cached_ttl(&refreshed).await;
                     return refreshed;
                 }
@@ -235,22 +235,19 @@ impl AppContext {
             return current;
         }
 
-        let mut write = self.config.write().await;
         let key = self.master_key_bytes().ok();
-        match config::load_config(current_path.to_string_lossy().into_owned(), key.as_ref()).await {
+        match config::load_config(current_path.clone(), key.as_ref()).await {
             Ok(new_config) => {
-                *write = Some(new_config.clone());
+                *slot = Some(new_config.clone());
                 self.apply_cached_ttl(&new_config).await;
                 new_config
             }
             Err(e) => {
                 logger::error(&format!("Failed to reload config: {}", e));
                 if is_unusable_config(&e) {
-                    let rejected = readonly_default_config(
-                        current_path.to_string_lossy().into_owned(),
-                        observed_mtime.unwrap_or(0),
-                    );
-                    *write = Some(rejected.clone());
+                    let rejected =
+                        readonly_default_config(current_path, observed_mtime.unwrap_or(0));
+                    *slot = Some(rejected.clone());
                     self.apply_cached_ttl(&rejected).await;
                     rejected
                 } else {
@@ -260,18 +257,42 @@ impl AppContext {
         }
     }
 
-    /// Applies `update` to the current config and persists it while holding
-    /// the config write lock, refreshing the in-memory copy and applying the
-    /// saved archive cache TTL before releasing the lock.
+    /// Current config, reloaded from disk when externally modified.
+    pub async fn cfg(&self) -> Arc<AppConfig> {
+        let current = self
+            .config
+            .read()
+            .await
+            .clone()
+            .unwrap_or_else(|| panic!("No config loaded; call init_config first"));
+
+        // Fast path: keep concurrent reads lock-free while the file is
+        // unchanged; the write-lock path re-checks the mtime.
+        let unchanged = match config_file_mtime(&current.path).await {
+            Some(mtime) => mtime == current.mtime,
+            None => current.writable || current.mtime == 0,
+        };
+        if unchanged {
+            return current;
+        }
+
+        let mut write = self.config.write().await;
+        self.reload_if_changed(&mut write).await
+    }
+
+    /// Refreshes any external config edits before applying `update`, then
+    /// persists it while holding the config write lock, refreshing the
+    /// in-memory copy and applying the saved archive cache TTL before
+    /// releasing the lock.
     pub async fn update_config<F>(&self, update: F) -> anyhow::Result<SaveOutcome>
     where
         F: FnOnce(&mut Value) -> anyhow::Result<()>,
     {
         let mut guard = self.config.write().await;
-        let current = guard
-            .as_ref()
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Config not initialized"))?;
+        if guard.is_none() {
+            anyhow::bail!("Config not initialized");
+        }
+        let current = self.reload_if_changed(&mut guard).await;
 
         if !current.writable {
             logger::warn("Config is read-only; skipping save");
@@ -380,6 +401,35 @@ mod tests {
     use super::*;
     use crate::utils::config as nk_config;
 
+    const TEST_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn test_settings() -> DMSettings {
+        DMSettings {
+            speed_limit: 0,
+            download_threads: 1,
+            concurrency_limit: 1,
+            download_timeout: 1,
+            download_retries: 1,
+            seeding_ratio: 0.0,
+            seeding_time: 0,
+            download_dir: ".".to_string(),
+            stalled_time: 1,
+        }
+    }
+
+    fn bump_mtime(path: &std::path::Path) {
+        let current = std::fs::metadata(path)
+            .expect("config metadata")
+            .modified()
+            .expect("config mtime");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open config");
+        file.set_modified(current + Duration::from_secs(1))
+            .expect("set config mtime");
+    }
+
     #[tokio::test]
     async fn read_only_save_reports_skipped_outcome() {
         nk_config::init_defaults().expect("install schema");
@@ -392,19 +442,12 @@ mod tests {
             .await
             .expect("write broken config");
 
-        let settings = DMSettings {
-            speed_limit: 0,
-            download_threads: 1,
-            concurrency_limit: 1,
-            download_timeout: 1,
-            download_retries: 1,
-            seeding_ratio: 0.0,
-            seeding_time: 0,
-            download_dir: ".".to_string(),
-            stalled_time: 1,
-        };
-        let context =
-            AppContext::new(reqwest::Client::new(), settings, Arc::new(Notify::new())).await;
+        let context = AppContext::new(
+            reqwest::Client::new(),
+            test_settings(),
+            Arc::new(Notify::new()),
+        )
+        .await;
         context
             .init_config(config_path.to_string_lossy().into_owned())
             .await
@@ -421,5 +464,126 @@ mod tests {
                 .expect("save config"),
             SaveOutcome::SkippedReadOnly
         );
+    }
+
+    #[tokio::test]
+    async fn update_config_preserves_external_edits() {
+        nk_config::init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .await
+            .expect("create config dir");
+
+        let context = AppContext::new(
+            reqwest::Client::new(),
+            test_settings(),
+            Arc::new(Notify::new()),
+        )
+        .await;
+        context
+            .set_master_key(TEST_KEY.to_string())
+            .expect("set key");
+        let key = context.master_key_bytes().expect("key");
+        nk_config::save_config(
+            &config_path,
+            &serde_json::json!({"username": "initial"}),
+            &key,
+        )
+        .await
+        .expect("seed config");
+        context
+            .init_config(config_path.to_string_lossy().into_owned())
+            .await
+            .expect("init config");
+
+        nk_config::save_config(
+            &config_path,
+            &serde_json::json!({"username": "external"}),
+            &key,
+        )
+        .await
+        .expect("external save");
+        bump_mtime(&config_path);
+
+        assert_eq!(
+            context
+                .update_config(|cfg| {
+                    cfg["server_host"] = serde_json::json!("10.0.0.1");
+                    Ok(())
+                })
+                .await
+                .expect("update config"),
+            SaveOutcome::Saved
+        );
+
+        let memory = context.cfg().await;
+        assert_eq!(memory.value["username"], "external");
+        assert_eq!(memory.value["server_host"], "10.0.0.1");
+
+        let disk = nk_config::load_config(config_path.to_string_lossy().into_owned(), Some(&key))
+            .await
+            .expect("load config");
+        assert_eq!(disk.value["username"], "external");
+        assert_eq!(disk.value["server_host"], "10.0.0.1");
+    }
+
+    #[tokio::test]
+    async fn update_config_reloads_repaired_config() {
+        nk_config::init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .await
+            .expect("create config dir");
+        tokio::fs::write(&config_path, "[[[not toml")
+            .await
+            .expect("write broken config");
+
+        let context = AppContext::new(
+            reqwest::Client::new(),
+            test_settings(),
+            Arc::new(Notify::new()),
+        )
+        .await;
+        context
+            .set_master_key(TEST_KEY.to_string())
+            .expect("set key");
+        context
+            .init_config(config_path.to_string_lossy().into_owned())
+            .await
+            .expect("init config");
+        assert_eq!(
+            context
+                .update_config(|_| Ok(()))
+                .await
+                .expect("rejected config"),
+            SaveOutcome::SkippedReadOnly
+        );
+
+        let key = context.master_key_bytes().expect("key");
+        nk_config::save_config(
+            &config_path,
+            &serde_json::json!({"username": "repaired"}),
+            &key,
+        )
+        .await
+        .expect("repair config");
+        bump_mtime(&config_path);
+
+        assert_eq!(
+            context
+                .update_config(|cfg| {
+                    cfg["server_port"] = serde_json::json!(9090);
+                    Ok(())
+                })
+                .await
+                .expect("repaired update"),
+            SaveOutcome::Saved
+        );
+
+        let memory = context.cfg().await;
+        assert_eq!(memory.value["username"], "repaired");
+        assert_eq!(memory.value["server_port"], 9090);
     }
 }
