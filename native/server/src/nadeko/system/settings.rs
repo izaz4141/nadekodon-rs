@@ -1,10 +1,11 @@
 use crate::response::{json_error, json_ok};
-use crate::server::{SharedState, apply_zip_cache_ttl, nadeko_home, zip_cache_ttl};
+use crate::server::{SharedState, nadeko_home};
 use axum::{Json, extract::State, http::StatusCode, response::IntoResponse};
 use nadeko_core::config::{path_is_device, path_is_secret, prune_empty, strip_paths};
+use nadekodon_core::app_context::SaveOutcome;
 use nadekodon_core::utils::config::{SERVER_MANAGED_KEYS, is_writable_setting};
-use nadekodon_core::utils::logger;
 use nadekodon_core::utils::types::DMSettings;
+use nadekodon_core::utils::{logger, zip_cache};
 use serde::Serialize;
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -55,12 +56,21 @@ pub async fn handle_update_settings(
         }
     }
 
-    let cache_ttl = match zip_cache_ttl(&cfg) {
-        Ok(ttl) => ttl,
-        Err(error) => {
-            return json_error(StatusCode::BAD_REQUEST, error.to_string()).into_response();
+    if let Err(error) = zip_cache::duration(&cfg) {
+        return json_error(StatusCode::BAD_REQUEST, error.to_string()).into_response();
+    }
+
+    match state.context.save_config(&cfg).await {
+        Ok(SaveOutcome::Saved) => {}
+        Ok(SaveOutcome::SkippedReadOnly) => {
+            return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();
         }
-    };
+        Err(e) => {
+            logger::error(&format!("Failed to save settings: {:?}", e));
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to save settings")
+                .into_response();
+        }
+    }
 
     let dm_settings = DMSettings {
         speed_limit: cfg["speed_limit"].as_u64().unwrap_or(0),
@@ -76,14 +86,6 @@ pub async fn handle_update_settings(
     if let Err(e) = state.context.dm().await.update_settings(dm_settings).await {
         nadekodon_core::utils::logger::error(&format!("Error in updating DMSettings: {:?}", e));
     }
-
-    if let Err(e) = state.context.save_config(&cfg).await {
-        logger::error(&format!("Failed to save settings: {:?}", e));
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to save settings")
-            .into_response();
-    }
-
-    apply_zip_cache_ttl(&state, cache_ttl).await;
 
     json_ok().into_response()
 }

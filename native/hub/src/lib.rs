@@ -63,14 +63,11 @@ async fn main() {
     ));
     spawn(utils::server::handle_decrypt_request());
     spawn(utils::server::handle_encrypt_request());
-    spawn(utils::server::handle_save_local_config(
-        context.clone(),
-        state_slot.clone(),
-    ));
+    spawn(utils::server::handle_save_local_config(context.clone()));
     spawn(utils::server::handle_load_local_config());
     spawn(utils::server::start_server_listener(
         context.clone(),
-        state_slot,
+        state_slot.clone(),
     ));
     spawn(downloader::query_url_info(rclient.clone()));
     spawn(downloader::spawn_download_worker(dm.clone()));

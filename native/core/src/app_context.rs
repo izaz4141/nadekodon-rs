@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nadeko_core::master_key::KeyBytes;
+use nadeko_server::attachment::ZipCache;
 use serde_json::Value;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, OnceCell, RwLock};
 
 use crate::downloader::manager::DownloadManager;
 use crate::utils::config;
@@ -24,11 +25,21 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Result of a configuration save request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// The settings were written and the in-memory copy was refreshed.
+    Saved,
+    /// The configuration is read-only, so nothing was written.
+    SkippedReadOnly,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     dm: Arc<RwLock<Option<Arc<DownloadManager>>>>,
     db: Arc<RwLock<Option<Arc<DatabaseManager>>>>,
     config: Arc<RwLock<Option<Arc<AppConfig>>>>,
+    zip_cache: Arc<OnceCell<Arc<ZipCache>>>,
     master_key: Arc<Mutex<String>>,
     pub shutdown_signal: Arc<Notify>,
 }
@@ -52,6 +63,7 @@ impl AppContext {
             dm: Arc::new(RwLock::new(None)),
             db: Arc::new(RwLock::new(None)),
             config: Arc::new(RwLock::new(None)),
+            zip_cache: Arc::new(OnceCell::new()),
             master_key: Arc::new(Mutex::new(String::new())),
             shutdown_signal,
         });
@@ -111,12 +123,55 @@ impl AppContext {
         self.config.read().await.is_some()
     }
 
+    /// Shared download archive cache, created with the configured TTL on first
+    /// use. Holds the config read lock while initializing so a concurrent save
+    /// cannot leave the cache with a stale TTL.
+    pub async fn zip_cache(&self) -> anyhow::Result<Arc<ZipCache>> {
+        let config = self.config.read().await;
+        let ttl = match config.as_ref() {
+            Some(config) => crate::utils::zip_cache::duration(&config.value)?,
+            None => None,
+        };
+        let cache = self
+            .zip_cache
+            .get_or_try_init(|| async {
+                let dir = PathBuf::from(crate::utils::paths::data_dir())
+                    .join("cache")
+                    .join("download-zips");
+                Ok::<_, anyhow::Error>(Arc::new(ZipCache::new(dir, ttl)?))
+            })
+            .await?;
+        Ok(cache.clone())
+    }
+
+    /// Drops any cached archive for download `id` when the cache has already
+    /// been initialized.
+    pub async fn purge_zip_cache(&self, id: uuid::Uuid) {
+        if let Some(cache) = self.zip_cache.get() {
+            cache.purge(id).await;
+        }
+    }
+
+    /// Applies the TTL from `config` to an already-created cache.
+    async fn apply_cached_ttl(&self, config: &AppConfig) {
+        let Some(cache) = self.zip_cache.get() else {
+            return;
+        };
+        match crate::utils::zip_cache::duration(&config.value) {
+            Ok(ttl) => cache.set_ttl(ttl).await,
+            Err(error) => logger::error(&format!("Invalid download archive cache TTL: {error}")),
+        }
+    }
+
     /// Loads the config at `path`, bootstrapping defaults when missing.
     /// Returns `true` on first-run bootstrap.
     pub async fn init_config(&self, path: String) -> anyhow::Result<bool> {
         let key = self.master_key_bytes().ok();
         let (app_config, is_first_run) = config::load_or_bootstrap(path, key.as_ref()).await?;
-        *self.config.write().await = Some(app_config);
+        let mut write = self.config.write().await;
+        *write = Some(app_config.clone());
+        self.apply_cached_ttl(&app_config).await;
+        drop(write);
         Ok(is_first_run)
     }
 
@@ -141,7 +196,9 @@ impl AppContext {
                 if !current.writable && current_mtime != 0 {
                     let refreshed =
                         readonly_default_config(current_path.to_string_lossy().into_owned(), 0);
-                    *self.config.write().await = Some(refreshed.clone());
+                    let mut write = self.config.write().await;
+                    *write = Some(refreshed.clone());
+                    self.apply_cached_ttl(&refreshed).await;
                     return refreshed;
                 }
                 false
@@ -156,6 +213,7 @@ impl AppContext {
         match config::load_config(current_path.to_string_lossy().into_owned(), key.as_ref()).await {
             Ok(new_config) => {
                 *write = Some(new_config.clone());
+                self.apply_cached_ttl(&new_config).await;
                 new_config
             }
             Err(e) => {
@@ -166,6 +224,7 @@ impl AppContext {
                         observed_mtime.unwrap_or(0),
                     );
                     *write = Some(rejected.clone());
+                    self.apply_cached_ttl(&rejected).await;
                     rejected
                 } else {
                     current
@@ -174,19 +233,19 @@ impl AppContext {
         }
     }
 
-    /// Persists `settings`: encrypts secrets, writes atomically, refreshes
-    /// the in-memory copy.
-    pub async fn save_config(&self, settings: &Value) -> anyhow::Result<()> {
-        let current = self
-            .config
-            .read()
-            .await
+    /// Persists `settings`: encrypts secrets, writes atomically, refreshes the
+    /// in-memory copy, and applies the saved archive cache TTL while the write
+    /// lock is still held.
+    pub async fn save_config(&self, settings: &Value) -> anyhow::Result<SaveOutcome> {
+        let mut guard = self.config.write().await;
+        let current = guard
+            .as_ref()
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Config not initialized"))?;
 
         if !current.writable {
             logger::warn("Config is read-only; skipping save");
-            return Ok(());
+            return Ok(SaveOutcome::SkippedReadOnly);
         }
 
         let key = self.master_key_bytes()?;
@@ -194,8 +253,9 @@ impl AppContext {
 
         let new_config =
             config::load_config(current.path.to_string_lossy().into_owned(), Some(&key)).await?;
-        *self.config.write().await = Some(new_config);
-        Ok(())
+        *guard = Some(new_config.clone());
+        self.apply_cached_ttl(&new_config).await;
+        Ok(SaveOutcome::Saved)
     }
 
     /// Creates the pool, publishes it through [`Self::db`], waits for the
@@ -279,5 +339,48 @@ impl AppContext {
         if let Some(dm) = self.dm.read().await.as_ref() {
             dm.shutdown().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::config as nk_config;
+
+    #[tokio::test]
+    async fn read_only_save_reports_skipped_outcome() {
+        nk_config::init_defaults().expect("install schema");
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .await
+            .expect("create config dir");
+        tokio::fs::write(&config_path, "[[[not toml")
+            .await
+            .expect("write broken config");
+
+        let settings = DMSettings {
+            speed_limit: 0,
+            download_threads: 1,
+            concurrency_limit: 1,
+            download_timeout: 1,
+            download_retries: 1,
+            seeding_ratio: 0.0,
+            seeding_time: 0,
+            download_dir: ".".to_string(),
+            stalled_time: 1,
+        };
+        let context =
+            AppContext::new(reqwest::Client::new(), settings, Arc::new(Notify::new())).await;
+        context
+            .init_config(config_path.to_string_lossy().into_owned())
+            .await
+            .expect("init config");
+
+        let current = context.cfg().await.value.clone();
+        assert_eq!(
+            context.save_config(&current).await.expect("save config"),
+            SaveOutcome::SkippedReadOnly
+        );
     }
 }

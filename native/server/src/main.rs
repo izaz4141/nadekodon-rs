@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 extern crate nadekodon_core as ncore;
 use nadeko_core::security;
-use ncore::app_context::AppContext;
+use ncore::app_context::{AppContext, SaveOutcome};
 use ncore::utils::{config, logger, types::DMSettings};
 
 use nadekodon_server::observability;
@@ -227,32 +227,28 @@ async fn run() {
 
     // Persist so disk matches what the server is actually using.
     match context.save_config(&initial_config).await {
-        Ok(()) => logger::debug("Config saved"),
+        Ok(SaveOutcome::Saved) => logger::debug("Config saved"),
+        Ok(SaveOutcome::SkippedReadOnly) => {
+            logger::warn("Config is read-only; startup settings were not persisted")
+        }
         Err(e) => logger::error(&format!("Failed to save the config: {:?}", e)),
     }
 
     let api_key = Arc::new(RwLock::new(api_key));
     let username = Arc::new(RwLock::new(username));
     let password = Arc::new(RwLock::new(password));
-    let zip_cache_ttl = match server::zip_cache_ttl(&initial_config) {
-        Ok(ttl) => ttl,
-        Err(error) => {
-            logger::error(&format!("Invalid download archive cache TTL: {error}"));
-            None
-        }
-    };
 
     let state = server::AppState::new(
         context,
         api_key,
         username,
         password,
-        zip_cache_ttl,
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
-    );
+    )
+    .await;
 
     let state_clone = state.clone();
     tokio::spawn(async move {

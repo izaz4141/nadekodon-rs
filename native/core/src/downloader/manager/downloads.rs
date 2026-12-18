@@ -255,6 +255,10 @@ impl DownloadManager {
             }
         }
 
+        if let Some(context) = self.context.upgrade() {
+            context.purge_zip_cache(id).await;
+        }
+
         Ok(())
     }
 }

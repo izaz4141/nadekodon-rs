@@ -10,6 +10,7 @@ use axum::{
 };
 use axum_extra::extract::CookieJar;
 use nadeko_core::security;
+use nadekodon_core::app_context::SaveOutcome;
 use nadekodon_core::signals::{ChangeCredentialsRequest, ChangeCredentialsResponse};
 use nadekodon_core::utils::logger;
 
@@ -83,9 +84,15 @@ pub async fn handle_change_credentials(
         cfg["server_port"] = serde_json::json!(server_port);
     }
 
-    if let Err(e) = state.context.save_config(&cfg).await {
-        logger::error(&format!("Failed to save the new credentials: {:?}", e));
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Server error").into_response();
+    match state.context.save_config(&cfg).await {
+        Ok(SaveOutcome::Saved) => {}
+        Ok(SaveOutcome::SkippedReadOnly) => {
+            return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();
+        }
+        Err(e) => {
+            logger::error(&format!("Failed to save the new credentials: {:?}", e));
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Server error").into_response();
+        }
     }
 
     if let Some(db) = state.context.try_db().await {

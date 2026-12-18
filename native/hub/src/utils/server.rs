@@ -7,11 +7,11 @@ use nadekodon_server::{
     qbittorrent::get_router,
     security::check_api_key,
     server::{
-        AppState, SharedState, apply_zip_cache_ttl, normalize_secret, resolve_api_key,
-        resolve_password, resolve_username, run_server, zip_cache_ttl,
+        AppState, SharedState, normalize_secret, resolve_api_key, resolve_password,
+        resolve_username, run_server,
     },
 };
-use ncore::app_context::AppContext;
+use ncore::app_context::{AppContext, SaveOutcome};
 
 use crate::signals::{
     AddDownloadRequest, DecryptRequest, DecryptResponse, EncryptRequest, EncryptResponse,
@@ -92,10 +92,18 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
             .send_signal_to_dart();
             continue;
         }
+        let state = state_slot.read().await.clone();
         let mut cfg = context.cfg().await.value.clone();
         cfg["server_api_key"] = encrypted_api_key.as_str().into();
-        if let Err(e) = context.save_config(&cfg).await {
-            logger::error(&format!("Failed to persist the new API key: {:?}", e));
+        let saved = match context.save_config(&cfg).await {
+            Ok(SaveOutcome::Saved) => Ok(()),
+            Ok(SaveOutcome::SkippedReadOnly) => {
+                Err("Config is read-only; new API key was not saved".to_string())
+            }
+            Err(e) => Err(format!("Failed to persist the new API key: {e:?}")),
+        };
+        if let Err(message) = saved {
+            logger::error(&message);
             NewApiKeyResponse {
                 id: msg.id,
                 encrypted_api_key: String::new(),
@@ -107,7 +115,7 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
         }
 
         // Refresh the running server so the new key applies immediately.
-        if let Some(state) = state_slot.read().await.clone() {
+        if let Some(state) = &state {
             *state.api_key.write().await = api_key.clone();
         }
 
@@ -122,7 +130,7 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
 }
 
 /// Persists a settings patch sent by Dart into the config document.
-pub async fn handle_save_local_config(context: Arc<AppContext>, state_slot: ServerStateSlot) {
+pub async fn handle_save_local_config(context: Arc<AppContext>) {
     let receiver = SaveLocalConfigRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
@@ -161,21 +169,16 @@ pub async fn handle_save_local_config(context: Arc<AppContext>, state_slot: Serv
         }
 
         let success = match context.save_config(&cfg).await {
-            Ok(()) => true,
+            Ok(SaveOutcome::Saved) => true,
+            Ok(SaveOutcome::SkippedReadOnly) => {
+                logger::warn("Config is read-only; settings were not saved");
+                false
+            }
             Err(e) => {
                 logger::error(&format!("Failed to save the config: {:?}", e));
                 false
             }
         };
-        if success && let Some(state) = state_slot.read().await.clone() {
-            let config = state.context.cfg().await;
-            match zip_cache_ttl(&config.value) {
-                Ok(ttl) => apply_zip_cache_ttl(&state, ttl).await,
-                Err(error) => {
-                    logger::error(&format!("Invalid download archive cache TTL: {error}"));
-                }
-            }
-        }
         SaveLocalConfigResponse {
             id: msg.id,
             success,
@@ -366,35 +369,34 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         cfg["username"] = username.as_str().into();
         cfg["password"] = password.as_str().into();
         cfg["server_api_key"] = api_key.as_str().into();
-        if let Err(e) = context.save_config(&cfg).await {
-            logger::error(&format!(
-                "Failed to persist the resolved credentials: {:?}",
-                e
-            ));
+        match context.save_config(&cfg).await {
+            Ok(SaveOutcome::Saved) => {}
+            Ok(SaveOutcome::SkippedReadOnly) => {
+                logger::warn("Config is read-only; resolved credentials were not persisted");
+            }
+            Err(e) => {
+                logger::error(&format!(
+                    "Failed to persist the resolved credentials: {:?}",
+                    e
+                ));
+            }
         }
 
         let restart_signal = Arc::new(Notify::new());
         let shutdown_signal = Arc::new(Notify::new());
         let shutdown_requested = Arc::new(AtomicBool::new(false));
-        let zip_cache_ttl = match zip_cache_ttl(&cfg) {
-            Ok(ttl) => ttl,
-            Err(error) => {
-                logger::error(&format!("Invalid download archive cache TTL: {error}"));
-                None
-            }
-        };
 
         let state = AppState::new(
             context.clone(),
             Arc::new(RwLock::new(api_key)),
             Arc::new(RwLock::new(username)),
             Arc::new(RwLock::new(password)),
-            zip_cache_ttl,
             restart_signal.clone(),
             shutdown_signal.clone(),
             Arc::new(AtomicBool::new(false)),
             shutdown_requested.clone(),
-        );
+        )
+        .await;
 
         // Publish so a later key regeneration applies without restart.
         *state_slot.write().await = Some(state.clone());

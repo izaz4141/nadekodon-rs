@@ -26,7 +26,6 @@ pub async fn handle_delete_download(
             .await
             .delete_worker(id, payload.delete_file)
             .await;
-        state.zip_cache.purge(id).await;
         json_ok().into_response()
     } else {
         json_error(axum::http::StatusCode::BAD_REQUEST, "Invalid ID").into_response()

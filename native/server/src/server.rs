@@ -15,7 +15,6 @@ use nadeko_server::attachment::ZipCache;
 use nadeko_server::auth::AuthState;
 use std::env;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -46,12 +45,11 @@ pub struct AppState {
 pub type SharedState = Arc<AppState>;
 
 impl AppState {
-    pub fn new(
+    pub async fn new(
         context: Arc<AppContext>,
         api_key: Arc<RwLock<String>>,
         username: Arc<RwLock<String>>,
         password: Arc<RwLock<String>>,
-        zip_cache_ttl: Option<Duration>,
         restart_signal: Arc<Notify>,
         shutdown_signal: Arc<Notify>,
         restart_requested: Arc<AtomicBool>,
@@ -63,13 +61,10 @@ impl AppState {
             username.clone(),
             password.clone(),
         );
-        let zip_cache = Arc::new(
-            ZipCache::new(
-                PathBuf::from(utils::paths::data_dir()).join("cache/download-zips"),
-                zip_cache_ttl,
-            )
-            .expect("create download archive cache"),
-        );
+        let zip_cache = context
+            .zip_cache()
+            .await
+            .expect("create download archive cache");
         Arc::new(Self {
             context,
             zip_cache,
@@ -84,18 +79,6 @@ impl AppState {
             shutdown_requested,
             version: Arc::new(RwLock::new(None)),
         })
-    }
-}
-
-/// Resolves the download archive cache TTL from the configured seconds.
-pub fn zip_cache_ttl(config: &serde_json::Value) -> anyhow::Result<Option<Duration>> {
-    utils::zip_cache::duration(config)
-}
-
-/// Updates the archive cache TTL only when its effective value changes.
-pub async fn apply_zip_cache_ttl(state: &SharedState, ttl: Option<Duration>) {
-    if state.zip_cache.ttl() != nadeko_server::attachment::effective_ttl(ttl) {
-        state.zip_cache.set_ttl(ttl).await;
     }
 }
 
@@ -225,19 +208,10 @@ pub async fn run_server(
 
 pub async fn run_server_loop(state: SharedState) {
     loop {
-        let (port, cache_ttl) = {
+        let port = {
             let config = state.context.cfg().await;
-            let port = config.value["server_port"].as_u64().unwrap_or(8080) as u16;
-            let cache_ttl = match zip_cache_ttl(&config.value) {
-                Ok(ttl) => ttl,
-                Err(error) => {
-                    utils::logger::error(&format!("Invalid download archive cache TTL: {error}"));
-                    None
-                }
-            };
-            (port, cache_ttl)
+            config.value["server_port"].as_u64().unwrap_or(8080) as u16
         };
-        apply_zip_cache_ttl(&state, cache_ttl).await;
         match env::var("NADEKO_SERVER_PORT")
             .ok()
             .and_then(|p| p.parse::<u16>().ok())

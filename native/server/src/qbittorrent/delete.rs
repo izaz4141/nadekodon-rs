@@ -42,13 +42,8 @@ pub async fn torrents_delete(
 
     let hashes: Vec<&str> = hashes_str.split('|').collect();
 
-    let downloads = state
-        .context
-        .dm()
-        .await
-        .list_all()
-        .await
-        .unwrap_or_default();
+    let dm = state.context.dm().await;
+    let downloads = dm.list_all().await.unwrap_or_default();
 
     for hash in hashes {
         if hash.is_empty() {
@@ -60,13 +55,7 @@ pub async fn torrents_delete(
             .find(|d| d.torrent_hash.as_deref() == Some(hash));
 
         if let Some(d) = target {
-            if let Err(e) = state
-                .context
-                .dm()
-                .await
-                .delete_worker(d.id, delete_files)
-                .await
-            {
+            if let Err(e) = dm.delete_worker(d.id, delete_files).await {
                 logger::error(&format!("Failed to delete torrent {}: {}", hash, e));
             } else {
                 logger::debug(&format!(
