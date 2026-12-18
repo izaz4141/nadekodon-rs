@@ -247,6 +247,9 @@ mod tests {
 
         assert!(auth.store_refresh_token("token", "alice").await.is_err());
         assert_eq!(auth.load_refresh_token("token").await.expect("load"), None);
-        auth.revoke_refresh_token("token").await.expect("revoke");
+        assert!(matches!(
+            auth.revoke_refresh_token("token").await,
+            Err(AuthError::Backend(_))
+        ));
     }
 }

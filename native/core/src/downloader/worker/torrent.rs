@@ -1,11 +1,9 @@
 use crate::downloader::constants::TORRENT_ADD_TIMEOUT_SECS;
 use crate::utils::logger;
-use crate::utils::{
-    types::{DownloadState, PartInfo, WorkerEvent},
-    url::is_magnet_url,
-};
+use crate::utils::types::{DownloadState, PartInfo, WorkerEvent};
 use anyhow::Result;
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, TorrentStatsState};
+use nadeko_core::url::is_magnet_url;
 use std::{
     path::Path,
     sync::{

@@ -202,6 +202,12 @@ impl DownloadManager {
             }
         };
 
+        // Drop cached archives before removing the worker/record so a retry
+        // can still resolve the download if cleanup is interrupted.
+        if let Some(context) = self.context.upgrade() {
+            context.purge_zip_cache(id).await;
+        }
+
         // Then remove from workers map before deleting the row so an in-flight
         // save cannot re-insert it.
         self.workers.lock().await.swap_remove(&id);
@@ -253,6 +259,10 @@ impl DownloadManager {
                     }
                 }
             }
+        }
+
+        if let Some(context) = self.context.upgrade() {
+            context.purge_zip_cache(id).await;
         }
 
         Ok(())

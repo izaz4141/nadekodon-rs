@@ -32,7 +32,7 @@ async fn main() {
         panic!("install config defaults: {error}");
     }
 
-    let rclient = cutils::url::build_browser_client().await;
+    let rclient = nadeko_core::url::build_browser_client().await;
 
     let settings = DMSettings {
         speed_limit: 0,
@@ -67,7 +67,7 @@ async fn main() {
     spawn(utils::server::handle_load_local_config());
     spawn(utils::server::start_server_listener(
         context.clone(),
-        state_slot,
+        state_slot.clone(),
     ));
     spawn(downloader::query_url_info(rclient.clone()));
     spawn(downloader::spawn_download_worker(dm.clone()));

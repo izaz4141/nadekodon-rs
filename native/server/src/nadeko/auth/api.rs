@@ -7,6 +7,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum_extra::extract::CookieJar;
+use nadekodon_core::app_context::SaveOutcome;
 use nadekodon_core::signals::AuthResponse;
 use nadekodon_core::utils::logger;
 use serde_json::json;
@@ -31,10 +32,19 @@ pub async fn handle_generate_api(
         .master_key_bytes()
         .and_then(|bytes| bytes.encrypt(&key))
         .unwrap_or_else(|_| key.clone());
+    match state
+        .context
+        .update_config(|cfg| {
+            cfg["server_api_key"] = json!(encrypted_key);
+            Ok(())
+        })
+        .await
     {
-        let mut cfg = state.context.cfg().await.value.clone();
-        cfg["server_api_key"] = json!(encrypted_key);
-        if let Err(e) = state.context.save_config(&cfg).await {
+        Ok(SaveOutcome::Saved) => {}
+        Ok(SaveOutcome::SkippedReadOnly) => {
+            return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();
+        }
+        Err(e) => {
             logger::error(&format!("Failed to persist the new API key: {:?}", e));
         }
     }

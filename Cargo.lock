@@ -482,6 +482,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aebf35691d1bfb0ac386a69bac2fde4dd276fb618cf8bf4f5318fe285e821bb2"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -662,6 +664,12 @@ name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
+
+[[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpufeatures"
@@ -1034,11 +1042,16 @@ dependencies = [
 
 [[package]]
 name = "encoding_rs"
-version = "0.8.35"
+version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3"
+checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
 dependencies = [
  "cfg-if",
+ "core_detect",
+ "multiversion_no_op",
+ "rustversion",
+ "scopeguard",
+ "simdutf8",
 ]
 
 [[package]]
@@ -1995,6 +2008,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.2",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.91"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2450,18 +2473,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "multiversion_no_op"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
+
+[[package]]
 name = "nadeko-core"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.3#9006910ecd0200f2d312f5d4a346de0b15f01019"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.16#c2779bd94844f46db405bf578fb4e803a891b412"
 dependencies = [
  "aes",
  "aes-gcm-siv",
  "anyhow",
  "argon2",
  "config",
+ "encoding_rs",
  "fpe",
  "hex 0.4.3",
  "jsonwebtoken",
+ "librqbit",
  "opentelemetry",
  "percent-encoding",
  "regex",
@@ -2477,13 +2508,14 @@ dependencies = [
  "toml",
  "tracing",
  "utoipa",
+ "uuid",
  "zeroize",
 ]
 
 [[package]]
 name = "nadeko-server"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.3#9006910ecd0200f2d312f5d4a346de0b15f01019"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.16#c2779bd94844f46db405bf578fb4e803a891b412"
 dependencies = [
  "anyhow",
  "axum",
@@ -2496,17 +2528,22 @@ dependencies = [
  "jsonwebtoken",
  "nadeko-core",
  "opentelemetry-otlp",
+ "percent-encoding",
  "serde",
  "serde_json",
  "subtle",
+ "tempfile",
  "thiserror 2.0.18",
  "time",
  "tokio",
+ "tower-http 0.7.1",
  "tower_governor",
  "tracing",
  "tracing-subscriber",
  "utoipa",
  "uuid",
+ "walkdir",
+ "zip 7.2.0",
 ]
 
 [[package]]
@@ -2519,8 +2556,8 @@ dependencies = [
  "indexmap 2.13.0",
  "librqbit",
  "nadeko-core",
+ "nadeko-server",
  "openssl",
- "percent-encoding",
  "reqwest 0.12.28",
  "semver",
  "serde",
@@ -2570,8 +2607,6 @@ dependencies = [
  "utoipa",
  "utoipa-swagger-ui",
  "uuid",
- "walkdir",
- "zip 7.2.0",
 ]
 
 [[package]]
@@ -5839,11 +5874,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c42e33efc22a0650c311c2ef19115ce232583abbe80850bc8b66509ebef02de0"
 dependencies = [
  "crc32fast",
- "flate2",
  "indexmap 2.13.0",
  "memchr",
  "typed-path",
- "zopfli",
+ "zstd",
 ]
 
 [[package]]
@@ -5868,4 +5902,32 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
+]
+
+[[package]]
+name = "zstd"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdb02c3132d251ab1606e9fc913a7da6c6ed08cc263df15edf082e1dc497d157"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c8ea04668f5de8d8d51051714ba560c9536519cadcdb8829bba4fe2ad159b03"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.1.2+zstd.1.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]

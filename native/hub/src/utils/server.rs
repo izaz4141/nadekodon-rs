@@ -11,7 +11,7 @@ use nadekodon_server::{
         resolve_username, run_server,
     },
 };
-use ncore::app_context::AppContext;
+use ncore::app_context::{AppContext, SaveOutcome};
 
 use crate::signals::{
     AddDownloadRequest, DecryptRequest, DecryptResponse, EncryptRequest, EncryptResponse,
@@ -92,10 +92,22 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
             .send_signal_to_dart();
             continue;
         }
-        let mut cfg = context.cfg().await.value.clone();
-        cfg["server_api_key"] = encrypted_api_key.as_str().into();
-        if let Err(e) = context.save_config(&cfg).await {
-            logger::error(&format!("Failed to persist the new API key: {:?}", e));
+        let state = state_slot.read().await.clone();
+        let saved = match context
+            .update_config(|cfg| {
+                cfg["server_api_key"] = encrypted_api_key.as_str().into();
+                Ok(())
+            })
+            .await
+        {
+            Ok(SaveOutcome::Saved) => Ok(()),
+            Ok(SaveOutcome::SkippedReadOnly) => {
+                Err("Config is read-only; new API key was not saved".to_string())
+            }
+            Err(e) => Err(format!("Failed to persist the new API key: {e:?}")),
+        };
+        if let Err(message) = saved {
+            logger::error(&message);
             NewApiKeyResponse {
                 id: msg.id,
                 encrypted_api_key: String::new(),
@@ -107,7 +119,7 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
         }
 
         // Refresh the running server so the new key applies immediately.
-        if let Some(state) = state_slot.read().await.clone() {
+        if let Some(state) = &state {
             *state.api_key.write().await = api_key.clone();
         }
 
@@ -149,19 +161,15 @@ pub async fn handle_save_local_config(context: Arc<AppContext>) {
             continue;
         }
 
-        let mut cfg = context.cfg().await.value.clone();
-        if let Err(e) = ncore::utils::config::merge_settings_json(&mut cfg, &msg.settings_json) {
-            logger::error(&format!("Invalid settings payload: {:?}", e));
-            SaveLocalConfigResponse {
-                id: msg.id,
-                success: false,
+        let success = match context
+            .update_config(|cfg| ncore::utils::config::merge_settings_json(cfg, &msg.settings_json))
+            .await
+        {
+            Ok(SaveOutcome::Saved) => true,
+            Ok(SaveOutcome::SkippedReadOnly) => {
+                logger::warn("Config is read-only; settings were not saved");
+                false
             }
-            .send_signal_to_dart();
-            continue;
-        }
-
-        let success = match context.save_config(&cfg).await {
-            Ok(()) => true,
             Err(e) => {
                 logger::error(&format!("Failed to save the config: {:?}", e));
                 false
@@ -329,7 +337,7 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
 
         // Credentials live in the config document; resolve like the standalone
         // binary.
-        let mut cfg = context.cfg().await.value.clone();
+        let cfg = context.cfg().await.value.clone();
         let username = resolve_username(normalize_secret(
             cfg["username"].as_str().unwrap_or_default(),
         ));
@@ -354,14 +362,25 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         };
 
         // Persist: self-heals poisoned configs and encrypts the key at rest.
-        cfg["username"] = username.as_str().into();
-        cfg["password"] = password.as_str().into();
-        cfg["server_api_key"] = api_key.as_str().into();
-        if let Err(e) = context.save_config(&cfg).await {
-            logger::error(&format!(
-                "Failed to persist the resolved credentials: {:?}",
-                e
-            ));
+        match context
+            .update_config(|cfg| {
+                cfg["username"] = username.as_str().into();
+                cfg["password"] = password.as_str().into();
+                cfg["server_api_key"] = api_key.as_str().into();
+                Ok(())
+            })
+            .await
+        {
+            Ok(SaveOutcome::Saved) => {}
+            Ok(SaveOutcome::SkippedReadOnly) => {
+                logger::warn("Config is read-only; resolved credentials were not persisted");
+            }
+            Err(e) => {
+                logger::error(&format!(
+                    "Failed to persist the resolved credentials: {:?}",
+                    e
+                ));
+            }
         }
 
         let restart_signal = Arc::new(Notify::new());

@@ -1,10 +1,8 @@
 use anyhow::Result;
 use std::sync::{Arc, atomic::Ordering};
 
-use crate::utils::{
-    types::{DownloadState, DownloadType, WorkerEvent},
-    url::{is_hls_url, is_local_torrent_file, is_magnet_url, is_torrent_file},
-};
+use crate::utils::types::{DownloadState, DownloadType, WorkerEvent};
+use nadeko_core::url::{is_hls_url, is_local_torrent_file, is_magnet_url, is_torrent_file};
 
 use crate::downloader::worker::DownloadWorker;
 

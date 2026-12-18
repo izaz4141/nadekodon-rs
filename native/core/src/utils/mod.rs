@@ -7,6 +7,6 @@ pub mod metrics;
 pub mod paths;
 pub mod settings;
 pub mod types;
-pub mod url;
 pub mod version;
 pub mod ytdlp;
+pub mod zip_cache;

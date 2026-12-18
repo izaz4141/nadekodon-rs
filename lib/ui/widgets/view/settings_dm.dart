@@ -201,6 +201,13 @@ class SettingsDM extends StatelessWidget {
           min: 0,
           max: 10,
         ),
+        SpinBox(
+          title: "Download Cache TTL",
+          subtitle: "Zip cache lifetime in seconds, 0 uses the default",
+          valueListenable: SettingsManager.downloadZipCacheTtl,
+          min: 0,
+          max: 604800,
+        ),
         SpinBox<double>(
           title: "Seeding Ratio",
           subtitle: "Ratio of uploaded to downloaded data",

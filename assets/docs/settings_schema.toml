@@ -103,6 +103,11 @@ type = "int"
 default = 5
 scope = "global"
 
+[settings.download_zip_cache_ttl]
+type = "int"
+default = 86400
+scope = "global"
+
 [settings.seeding_ratio]
 type = "number"
 default = 1.0
