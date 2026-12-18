@@ -32,17 +32,20 @@ pub async fn handle_generate_api(
         .master_key_bytes()
         .and_then(|bytes| bytes.encrypt(&key))
         .unwrap_or_else(|_| key.clone());
+    match state
+        .context
+        .update_config(|cfg| {
+            cfg["server_api_key"] = json!(encrypted_key);
+            Ok(())
+        })
+        .await
     {
-        let mut cfg = state.context.cfg().await.value.clone();
-        cfg["server_api_key"] = json!(encrypted_key);
-        match state.context.save_config(&cfg).await {
-            Ok(SaveOutcome::Saved) => {}
-            Ok(SaveOutcome::SkippedReadOnly) => {
-                return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();
-            }
-            Err(e) => {
-                logger::error(&format!("Failed to persist the new API key: {:?}", e));
-            }
+        Ok(SaveOutcome::Saved) => {}
+        Ok(SaveOutcome::SkippedReadOnly) => {
+            return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();
+        }
+        Err(e) => {
+            logger::error(&format!("Failed to persist the new API key: {:?}", e));
         }
     }
     *state.api_key.write().await = normalize_secret(&key).to_string();

@@ -74,7 +74,7 @@ async fn run() {
             return;
         }
     };
-    let mut initial_config = preloaded.value.clone();
+    let initial_config = preloaded.value.clone();
     logger::debug(&format!(
         "Config loaded (on-disk server_port: {})",
         preloaded.value["server_port"]
@@ -207,26 +207,18 @@ async fn run() {
         .unwrap_or(8080);
     logger::debug(&format!("Resolved NADEKO_SERVER_PORT: {}", port));
 
-    initial_config["download_folder"] = Value::String(format!("{}/downloads", nadeko_home()));
-    initial_config["server_api_key"] = Value::String(api_key.clone());
-    initial_config["server_port"] = Value::Number(port.into());
-    initial_config["username"] = Value::String(username.clone());
-    initial_config["password"] = {
-        if security::is_valid_hash(&password) {
-            Value::String(password.clone())
-        } else {
-            match security::hash_password(&password) {
-                Ok(v) => Value::String(v),
-                Err(e) => {
-                    logger::error(&format!("Error when hashing password: {:?}", e));
-                    Value::String(password.clone())
-                }
-            }
-        }
-    };
-
     // Persist so disk matches what the server is actually using.
-    match context.save_config(&initial_config).await {
+    match context
+        .update_config(|cfg| {
+            cfg["download_folder"] = Value::String(format!("{}/downloads", nadeko_home()));
+            cfg["server_api_key"] = Value::String(api_key.clone());
+            cfg["server_port"] = Value::Number(port.into());
+            cfg["username"] = Value::String(username.clone());
+            cfg["password"] = Value::String(password.clone());
+            Ok(())
+        })
+        .await
+    {
         Ok(SaveOutcome::Saved) => logger::debug("Config saved"),
         Ok(SaveOutcome::SkippedReadOnly) => {
             logger::warn("Config is read-only; startup settings were not persisted")
@@ -247,8 +239,7 @@ async fn run() {
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
-    )
-    .await;
+    );
 
     let state_clone = state.clone();
     tokio::spawn(async move {

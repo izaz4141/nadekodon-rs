@@ -47,20 +47,24 @@ pub async fn handle_update_settings(
     State(state): State<SharedState>,
     Json(new_config): Json<Value>,
 ) -> impl IntoResponse {
-    let mut cfg = state.context.cfg().await.value.clone();
-    if let Value::Object(incoming) = &new_config {
-        for (key, value) in incoming {
-            if !value.is_null() && is_writable_setting(key) {
-                cfg[key] = value.clone();
-            }
-        }
-    }
-
-    if let Err(error) = zip_cache::duration(&cfg) {
+    if let Err(error) = zip_cache::validate(&new_config) {
         return json_error(StatusCode::BAD_REQUEST, error.to_string()).into_response();
     }
 
-    match state.context.save_config(&cfg).await {
+    match state
+        .context
+        .update_config(|cfg| {
+            if let Value::Object(incoming) = &new_config {
+                for (key, value) in incoming {
+                    if !value.is_null() && is_writable_setting(key) {
+                        cfg[key] = value.clone();
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+    {
         Ok(SaveOutcome::Saved) => {}
         Ok(SaveOutcome::SkippedReadOnly) => {
             return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();
@@ -72,6 +76,7 @@ pub async fn handle_update_settings(
         }
     }
 
+    let cfg = state.context.cfg().await.value.clone();
     let dm_settings = DMSettings {
         speed_limit: cfg["speed_limit"].as_u64().unwrap_or(0),
         concurrency_limit: cfg["concurrency_limit"].as_u64().unwrap_or(3) as u8,

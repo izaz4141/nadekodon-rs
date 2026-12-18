@@ -93,9 +93,13 @@ pub async fn handle_api_key_generation(context: Arc<AppContext>, state_slot: Ser
             continue;
         }
         let state = state_slot.read().await.clone();
-        let mut cfg = context.cfg().await.value.clone();
-        cfg["server_api_key"] = encrypted_api_key.as_str().into();
-        let saved = match context.save_config(&cfg).await {
+        let saved = match context
+            .update_config(|cfg| {
+                cfg["server_api_key"] = encrypted_api_key.as_str().into();
+                Ok(())
+            })
+            .await
+        {
             Ok(SaveOutcome::Saved) => Ok(()),
             Ok(SaveOutcome::SkippedReadOnly) => {
                 Err("Config is read-only; new API key was not saved".to_string())
@@ -157,18 +161,10 @@ pub async fn handle_save_local_config(context: Arc<AppContext>) {
             continue;
         }
 
-        let mut cfg = context.cfg().await.value.clone();
-        if let Err(e) = ncore::utils::config::merge_settings_json(&mut cfg, &msg.settings_json) {
-            logger::error(&format!("Invalid settings payload: {:?}", e));
-            SaveLocalConfigResponse {
-                id: msg.id,
-                success: false,
-            }
-            .send_signal_to_dart();
-            continue;
-        }
-
-        let success = match context.save_config(&cfg).await {
+        let success = match context
+            .update_config(|cfg| ncore::utils::config::merge_settings_json(cfg, &msg.settings_json))
+            .await
+        {
             Ok(SaveOutcome::Saved) => true,
             Ok(SaveOutcome::SkippedReadOnly) => {
                 logger::warn("Config is read-only; settings were not saved");
@@ -341,7 +337,7 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
 
         // Credentials live in the config document; resolve like the standalone
         // binary.
-        let mut cfg = context.cfg().await.value.clone();
+        let cfg = context.cfg().await.value.clone();
         let username = resolve_username(normalize_secret(
             cfg["username"].as_str().unwrap_or_default(),
         ));
@@ -366,10 +362,15 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
         };
 
         // Persist: self-heals poisoned configs and encrypts the key at rest.
-        cfg["username"] = username.as_str().into();
-        cfg["password"] = password.as_str().into();
-        cfg["server_api_key"] = api_key.as_str().into();
-        match context.save_config(&cfg).await {
+        match context
+            .update_config(|cfg| {
+                cfg["username"] = username.as_str().into();
+                cfg["password"] = password.as_str().into();
+                cfg["server_api_key"] = api_key.as_str().into();
+                Ok(())
+            })
+            .await
+        {
             Ok(SaveOutcome::Saved) => {}
             Ok(SaveOutcome::SkippedReadOnly) => {
                 logger::warn("Config is read-only; resolved credentials were not persisted");
@@ -395,8 +396,7 @@ pub async fn start_server_listener(context: Arc<AppContext>, state_slot: ServerS
             shutdown_signal.clone(),
             Arc::new(AtomicBool::new(false)),
             shutdown_requested.clone(),
-        )
-        .await;
+        );
 
         // Publish so a later key regeneration applies without restart.
         *state_slot.write().await = Some(state.clone());

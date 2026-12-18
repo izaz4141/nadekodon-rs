@@ -8,7 +8,7 @@ name = "nadekodon-server"
 path = "src/main.rs"
 
 [dependencies]
-nadeko-server = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.11" }
+nadeko-server = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.12" }
 init-tracing-opentelemetry = { version = "0.44.0", default-features = false, features = ["tracing_subscriber_ext", "tls-ring"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["metrics", "http-proto", "grpc-tonic", "reqwest-blocking-client"] }
 tracing = "0.1.44"
@@ -26,7 +26,7 @@ reqwest = { version = "0.12.23", features = ["json"] }
 librqbit = "8.1.1"
 percent-encoding = "2.3.2"
 multer = "3.1.0"
-nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.11" }
+nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.12" }
 nadekodon-core = { path = "../core" }
 mime = "0.3.17"
 futures-util = "0.3.32"

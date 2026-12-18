@@ -76,15 +76,19 @@ pub async fn handle_change_credentials(
         }
     }
 
-    let mut cfg = state.context.cfg().await.value.clone();
-    cfg["username"] = serde_json::json!(new_username);
-    cfg["password"] = serde_json::json!(new_password_hash);
+    match state
+        .context
+        .update_config(|cfg| {
+            cfg["username"] = serde_json::json!(new_username);
+            cfg["password"] = serde_json::json!(new_password_hash);
 
-    if let Some(server_port) = payload.server_port {
-        cfg["server_port"] = serde_json::json!(server_port);
-    }
-
-    match state.context.save_config(&cfg).await {
+            if let Some(server_port) = payload.server_port {
+                cfg["server_port"] = serde_json::json!(server_port);
+            }
+            Ok(())
+        })
+        .await
+    {
         Ok(SaveOutcome::Saved) => {}
         Ok(SaveOutcome::SkippedReadOnly) => {
             return json_error(StatusCode::CONFLICT, "Settings are read-only").into_response();

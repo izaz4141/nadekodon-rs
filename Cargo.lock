@@ -2481,7 +2481,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "nadeko-core"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.11#bb58f0c9dc7f91b24cf2b79ecb8792724b49eda3"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.12#7c3e206ce8dd37769761f0b7d27d9cfd0609477f"
 dependencies = [
  "aes",
  "aes-gcm-siv",
@@ -2515,7 +2515,7 @@ dependencies = [
 [[package]]
 name = "nadeko-server"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.11#bb58f0c9dc7f91b24cf2b79ecb8792724b49eda3"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.12#7c3e206ce8dd37769761f0b7d27d9cfd0609477f"
 dependencies = [
  "anyhow",
  "axum",

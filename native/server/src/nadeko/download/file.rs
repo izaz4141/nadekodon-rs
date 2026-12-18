@@ -105,7 +105,7 @@ pub async fn handle_download_file(
                 let filename = download_filename(&file);
                 (file, filename, None)
             }
-            Ok(None) => match state.zip_cache.get_or_build(uuid, &path).await {
+            Ok(None) => match state.context.get_or_build_archive(uuid, &path).await {
                 Ok(artifact) => (
                     artifact.path().to_path_buf(),
                     artifact.filename().to_string(),

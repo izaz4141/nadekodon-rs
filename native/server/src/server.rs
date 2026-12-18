@@ -11,7 +11,6 @@ use axum::{Router, middleware, routing::get};
 use axum_extra::extract::CookieJar;
 use axum_tracing_opentelemetry::middleware::{OtelAxumLayer, OtelInResponseLayer};
 use nadeko_core::security;
-use nadeko_server::attachment::ZipCache;
 use nadeko_server::auth::AuthState;
 use std::env;
 use std::net::SocketAddr;
@@ -30,7 +29,6 @@ pub fn get_logs_dir() -> String {
 #[derive(Clone)]
 pub struct AppState {
     pub context: Arc<AppContext>,
-    pub zip_cache: Arc<ZipCache>,
     pub api_key: Arc<RwLock<String>>,
     pub username: Arc<RwLock<String>>,
     pub password: Arc<RwLock<String>>,
@@ -45,7 +43,7 @@ pub struct AppState {
 pub type SharedState = Arc<AppState>;
 
 impl AppState {
-    pub async fn new(
+    pub fn new(
         context: Arc<AppContext>,
         api_key: Arc<RwLock<String>>,
         username: Arc<RwLock<String>>,
@@ -61,13 +59,8 @@ impl AppState {
             username.clone(),
             password.clone(),
         );
-        let zip_cache = context
-            .zip_cache()
-            .await
-            .expect("create download archive cache");
         Arc::new(Self {
             context,
-            zip_cache,
             api_key,
             username,
             password,

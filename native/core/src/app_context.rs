@@ -1,10 +1,10 @@
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nadeko_core::master_key::KeyBytes;
-use nadeko_server::attachment::ZipCache;
+use nadeko_server::attachment::{CachedArtifact, ZipCache};
 use serde_json::Value;
 use tokio::sync::{Notify, OnceCell, RwLock};
 
@@ -34,12 +34,17 @@ pub enum SaveOutcome {
     SkippedReadOnly,
 }
 
+struct ArchiveCache {
+    cache: Arc<ZipCache>,
+    dir: tempfile::TempDir,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     dm: Arc<RwLock<Option<Arc<DownloadManager>>>>,
     db: Arc<RwLock<Option<Arc<DatabaseManager>>>>,
     config: Arc<RwLock<Option<Arc<AppConfig>>>>,
-    zip_cache: Arc<OnceCell<Arc<ZipCache>>>,
+    archive_cache: Arc<OnceCell<ArchiveCache>>,
     master_key: Arc<Mutex<String>>,
     pub shutdown_signal: Arc<Notify>,
 }
@@ -63,7 +68,7 @@ impl AppContext {
             dm: Arc::new(RwLock::new(None)),
             db: Arc::new(RwLock::new(None)),
             config: Arc::new(RwLock::new(None)),
-            zip_cache: Arc::new(OnceCell::new()),
+            archive_cache: Arc::new(OnceCell::new()),
             master_key: Arc::new(Mutex::new(String::new())),
             shutdown_signal,
         });
@@ -123,42 +128,64 @@ impl AppContext {
         self.config.read().await.is_some()
     }
 
-    /// Shared download archive cache, created with the configured TTL on first
-    /// use. Holds the config read lock while initializing so a concurrent save
-    /// cannot leave the cache with a stale TTL.
-    pub async fn zip_cache(&self) -> anyhow::Result<Arc<ZipCache>> {
+    /// Shared download archive cache in a process-private temp directory,
+    /// created with the configured TTL on first use. Holds the config read
+    /// lock while initializing so a concurrent save cannot leave the cache
+    /// with a stale TTL.
+    async fn zip_cache(&self) -> anyhow::Result<&ArchiveCache> {
         let config = self.config.read().await;
         let ttl = match config.as_ref() {
             Some(config) => crate::utils::zip_cache::duration(&config.value)?,
             None => None,
         };
         let cache = self
-            .zip_cache
+            .archive_cache
             .get_or_try_init(|| async {
-                let dir = PathBuf::from(crate::utils::paths::data_dir())
-                    .join("cache")
-                    .join("download-zips");
-                Ok::<_, anyhow::Error>(Arc::new(ZipCache::new(dir, ttl)?))
+                let dir = tempfile::Builder::new()
+                    .prefix("nadekodon-download-zips-")
+                    .tempdir()?;
+                let cache = Arc::new(ZipCache::new(dir.path(), ttl)?);
+                Ok::<_, anyhow::Error>(ArchiveCache { cache, dir })
             })
             .await?;
-        Ok(cache.clone())
+        Ok(cache)
+    }
+
+    /// Builds or returns the cached archive for download `id`.
+    ///
+    /// Rejects sources that overlap the archive cache directory so an archive
+    /// cannot include itself while it is being written.
+    pub async fn get_or_build_archive(
+        &self,
+        id: uuid::Uuid,
+        source: &Path,
+    ) -> anyhow::Result<CachedArtifact> {
+        let archive_cache = self.zip_cache().await?;
+        let canonical_source = tokio::fs::canonicalize(source).await?;
+        let canonical_cache = tokio::fs::canonicalize(archive_cache.dir.path()).await?;
+        if canonical_source.starts_with(&canonical_cache)
+            || canonical_cache.starts_with(&canonical_source)
+        {
+            anyhow::bail!("download source overlaps the archive cache directory");
+        }
+        archive_cache.cache.get_or_build(id, source).await
     }
 
     /// Drops any cached archive for download `id` when the cache has already
     /// been initialized.
     pub async fn purge_zip_cache(&self, id: uuid::Uuid) {
-        if let Some(cache) = self.zip_cache.get() {
-            cache.purge(id).await;
+        if let Some(cache) = self.archive_cache.get() {
+            cache.cache.purge(id).await;
         }
     }
 
     /// Applies the TTL from `config` to an already-created cache.
     async fn apply_cached_ttl(&self, config: &AppConfig) {
-        let Some(cache) = self.zip_cache.get() else {
+        let Some(cache) = self.archive_cache.get() else {
             return;
         };
         match crate::utils::zip_cache::duration(&config.value) {
-            Ok(ttl) => cache.set_ttl(ttl).await,
+            Ok(ttl) => cache.cache.set_ttl(ttl).await,
             Err(error) => logger::error(&format!("Invalid download archive cache TTL: {error}")),
         }
     }
@@ -233,10 +260,13 @@ impl AppContext {
         }
     }
 
-    /// Persists `settings`: encrypts secrets, writes atomically, refreshes the
-    /// in-memory copy, and applies the saved archive cache TTL while the write
-    /// lock is still held.
-    pub async fn save_config(&self, settings: &Value) -> anyhow::Result<SaveOutcome> {
+    /// Applies `update` to the current config and persists it while holding
+    /// the config write lock, refreshing the in-memory copy and applying the
+    /// saved archive cache TTL before releasing the lock.
+    pub async fn update_config<F>(&self, update: F) -> anyhow::Result<SaveOutcome>
+    where
+        F: FnOnce(&mut Value) -> anyhow::Result<()>,
+    {
         let mut guard = self.config.write().await;
         let current = guard
             .as_ref()
@@ -248,8 +278,11 @@ impl AppContext {
             return Ok(SaveOutcome::SkippedReadOnly);
         }
 
+        let mut settings = current.value.clone();
+        update(&mut settings)?;
+
         let key = self.master_key_bytes()?;
-        config::save_config(&current.path, settings, &key).await?;
+        config::save_config(&current.path, &settings, &key).await?;
 
         let new_config =
             config::load_config(current.path.to_string_lossy().into_owned(), Some(&key)).await?;
@@ -379,7 +412,13 @@ mod tests {
 
         let current = context.cfg().await.value.clone();
         assert_eq!(
-            context.save_config(&current).await.expect("save config"),
+            context
+                .update_config(|cfg| {
+                    *cfg = current;
+                    Ok(())
+                })
+                .await
+                .expect("save config"),
             SaveOutcome::SkippedReadOnly
         );
     }
