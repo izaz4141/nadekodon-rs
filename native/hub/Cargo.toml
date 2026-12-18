@@ -17,7 +17,7 @@ expect_used = "deny"
 wildcard_imports = "deny"
 
 [dependencies]
-nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.15" }
+nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.16" }
 nadekodon-core = { path = "../core" }
 nadekodon-server = { path = "../server" }
 rinf = "8.7.2"

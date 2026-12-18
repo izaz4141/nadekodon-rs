@@ -7,8 +7,21 @@ use multer::Multipart;
 use nadeko_core::url::resolve_torrent_info;
 use nadekodon_core::utils::logger;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use utoipa::ToSchema;
+
+/// Joins `name` under `dir`, rejecting names that are empty or could resolve
+/// outside the selected directory.
+fn safe_destination(dir: &Path, name: &str) -> Result<PathBuf, &'static str> {
+    if name.is_empty() || name.contains('\0') {
+        return Err("Invalid torrent name");
+    }
+    let path = Path::new(name);
+    if path.is_absolute() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err("Invalid torrent name");
+    }
+    Ok(dir.join(path))
+}
 
 #[derive(Serialize, ToSchema)]
 pub struct TorrentsAddMultipart {
@@ -452,7 +465,10 @@ pub async fn torrents_add(
             }
         };
 
-        let torrent_dest_dir: PathBuf = dest_dir.join(&url_info.name);
+        let torrent_dest_dir = match safe_destination(&dest_dir, &url_info.name) {
+            Ok(path) => path,
+            Err(error) => return (StatusCode::BAD_REQUEST, error),
+        };
 
         match state
             .context
@@ -495,7 +511,10 @@ pub async fn torrents_add(
             }
         };
         let torrent_url = temp_path.to_string_lossy().to_string();
-        let torrent_dest_dir: PathBuf = dest_dir.join(&name);
+        let torrent_dest_dir = match safe_destination(&dest_dir, &name) {
+            Ok(path) => path,
+            Err(error) => return (StatusCode::BAD_REQUEST, error),
+        };
 
         match state
             .context
@@ -520,4 +539,35 @@ pub async fn torrents_add(
     }
 
     (StatusCode::OK, "Ok.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_destination;
+    use std::path::Path;
+
+    #[test]
+    fn safe_destination_joins_normal_names() {
+        let dir = Path::new("/downloads");
+        assert_eq!(
+            safe_destination(dir, "example").unwrap(),
+            Path::new("/downloads/example")
+        );
+        assert_eq!(
+            safe_destination(dir, "nested/example").unwrap(),
+            Path::new("/downloads/nested/example")
+        );
+    }
+
+    #[test]
+    fn safe_destination_rejects_unsafe_names() {
+        let dir = Path::new("/downloads");
+        for name in ["", ".", "..", "../escape", "/etc/passwd", "a/../b", "a\0b"] {
+            assert_eq!(
+                safe_destination(dir, name),
+                Err("Invalid torrent name"),
+                "expected {name:?} to be rejected"
+            );
+        }
+    }
 }
