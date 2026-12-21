@@ -2,7 +2,7 @@ use aes::Aes256;
 use fpe::ff1::{FF1, FlexibleNumeralString};
 use rinf::{DartSignal, RustSignal};
 
-use crate::signals::{
+use crate::signals::tagging::{
     CreateTaggingRequest, CreateTaggingResponse, PutTaggingRequest, PutTaggingResponse,
 };
 use crate::utils::logger;
@@ -151,7 +151,7 @@ fn f_h(fns: FlexibleNumeralString) -> String {
     let nums: Vec<u16> = fns.into();
     let mut result = String::with_capacity(64);
     for n in nums {
-        result.push(char::from_digit(n as u32, 16).unwrap());
+        result.push(char::from_digit(n as u32, 16).unwrap_or('0'));
     }
     result
 }
@@ -174,7 +174,7 @@ pub fn oc(k: &str, di: &str) -> Result<String, String> {
 
     let mut o: String;
 
-    o = xh(k, c1).unwrap();
+    o = xh(k, c1).map_err(|e| e.to_string())?;
     o = rev(&o);
 
     let ff1 = FF1::<Aes256>::new(&kb, 16).map_err(|e| e.to_string())?;

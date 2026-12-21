@@ -1,8 +1,8 @@
 [package]
 # Do not change the name of this crate.
 name = "hub"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [lib]
 # `lib` is required for non-library targets,
@@ -17,22 +17,21 @@ expect_used = "deny"
 wildcard_imports = "deny"
 
 [dependencies]
-nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.16" }
-nadekodon-core = { path = "../core" }
-nadekodon-server = { path = "../server" }
-rinf = "8.7.2"
-tokio = { version = "1.50.0", features = ["full"] }
-reqwest = { version = "0.12.23", features = ["json", "stream", "gzip", "brotli", "deflate", "http2", "rustls-tls", "blocking", "cookies"] }
-uuid = { version = "1.18.0", features = ["v4"] }
-time = { version = "0.3.41", features = ["macros", "formatting", "parsing"] }
-openssl = { version = "0.10.74", features = ["vendored"] }
-serde = { version = "1.0.219", features = ["derive"] }
-axum = "0.8.8"
-fpe = "0.6.1"
-aes = "0.8.4"
-hex = "0.4.3"
-serde_json = "1.0"
-
+nadeko-core.workspace = true
+nadekodon-core.workspace = true
+nadekodon-server.workspace = true
+rinf.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+uuid.workspace = true
+time.workspace = true
+openssl.workspace = true
+serde.workspace = true
+axum.workspace = true
+fpe.workspace = true
+aes.workspace = true
+hex.workspace = true
+serde_json.workspace = true
 
 # Uncomment below to target the web.
 # tokio_with_wasm = { version = "0.8.5", features = ["rt", "macros", "time"] }

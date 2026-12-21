@@ -41,6 +41,7 @@ scope = "global"
 type = "string"
 default = "admin"
 scope = "global"
+secret = true
 
 [settings.speed_limit]
 type = "number"

@@ -1,3 +1,5 @@
+//! Nadek's settings policy over the shared config engine.
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -6,7 +8,7 @@ use anyhow::{Result, bail};
 use nadeko_core::config::{self as shared_config, AppConfig};
 use nadeko_core::master_key::KeyBytes;
 use nadeko_core::security;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// The settings schema, embedded at compile time.
 const SETTINGS_SCHEMA_TOML: &str = include_str!("../../../../assets/docs/settings_schema.toml");
@@ -42,18 +44,67 @@ pub fn init_defaults() -> Result<(), String> {
 /// Sample API key from the legacy defaults; never a usable credential.
 pub const SAMPLE_API_KEY: &str = "aReallylongR4ndomsTring";
 
-/// Config keys the server manages but does not encrypt.
-///
-/// The password is already an Argon2 hash that the Dart client reads directly,
-/// so it is hidden from clients instead of being encrypted like a secret.
-pub const SERVER_MANAGED_KEYS: &[&str] = &["username", "password"];
+/// Returns true when a stored API key is blank, the legacy sample, or still in
+/// the encrypted `NDK:` form, so it must be regenerated.
+pub fn is_unusable_api_key(raw: &str) -> bool {
+    let raw = shared_config::normalize_secret(raw);
+    raw.is_empty() || raw == SAMPLE_API_KEY || raw.starts_with("NDK:")
+}
 
-/// Returns true when a settings request may write `path`.
-pub fn is_writable_setting(path: &str) -> bool {
-    shared_config::schema().spec(path).is_some()
-        && !shared_config::path_is_secret(path)
-        && !shared_config::path_is_device(path)
-        && !SERVER_MANAGED_KEYS.contains(&path)
+/// Merges `incoming` into `current` with Nadek's array policy.
+pub fn merge_config(current: &Value, incoming: &Value, default: &Value) -> Value {
+    shared_config::merge_into_with(current, incoming, default, Some(merge_config_array))
+}
+
+fn merge_config_array(path: &str, current: &[Value], incoming: &[Value]) -> Option<Vec<Value>> {
+    (path == "accounts").then(|| merge_accounts(current, incoming))
+}
+
+/// Merges accounts by host, port and username, keeping a stored nonempty
+/// `api_key` when the incoming account omits or blanks it. Accounts missing
+/// from `incoming` are deleted; an explicit nonempty incoming key replaces the
+/// stored one.
+fn merge_accounts(current: &[Value], incoming: &[Value]) -> Vec<Value> {
+    incoming
+        .iter()
+        .map(|account| {
+            let Some(prior) = retained_account(current, account) else {
+                return account.clone();
+            };
+            let incoming_key = account.get("api_key").and_then(Value::as_str).unwrap_or("");
+            if !incoming_key.trim().is_empty() {
+                return account.clone();
+            }
+            let prior_key = prior.get("api_key").and_then(Value::as_str).unwrap_or("");
+            if prior_key.is_empty() {
+                return account.clone();
+            }
+            let mut account = account.clone();
+            if let Some(map) = account.as_object_mut() {
+                map.insert("api_key".to_string(), Value::String(prior_key.to_string()));
+            }
+            account
+        })
+        .collect()
+}
+
+/// Finds the single stored account that `account` refers to, or `None` when the
+/// identity is missing or ambiguous.
+fn retained_account<'a>(current: &'a [Value], account: &Value) -> Option<&'a Value> {
+    let host = account.get("host").and_then(Value::as_str);
+    let port = account.get("port");
+    let username = account.get("username").and_then(Value::as_str);
+    let mut matches = current.iter().filter(|prior| {
+        prior.get("host").and_then(Value::as_str) == host
+            && prior.get("port") == port
+            && prior.get("username").and_then(Value::as_str) == username
+    });
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        None
+    } else {
+        Some(first)
+    }
 }
 
 /// Loads the config file at `path`, decrypting secrets in memory.
@@ -131,7 +182,7 @@ pub async fn import_legacy(config_path: &Path, key: Option<&KeyBytes>) -> Result
     }
 
     let defaults = shared_config::default_settings();
-    let document = shared_config::merge_into(&defaults, &legacy_value, &defaults);
+    let document = merge_config(&defaults, &legacy_value, &defaults);
     save_config(config_path, &document, key).await?;
 
     let backup = legacy.with_extension("json.bak");
@@ -142,22 +193,6 @@ pub async fn import_legacy(config_path: &Path, key: Option<&KeyBytes>) -> Result
         ));
     }
     Ok(true)
-}
-
-/// Merges a JSON object encoded as text into `value`; non-objects rejected.
-pub fn merge_settings_json(value: &mut Value, settings_json: &str) -> Result<()> {
-    let patch: Map<String, Value> = serde_json::from_str(settings_json)?;
-    let defaults = shared_config::default_settings();
-    *value = shared_config::merge_into(value, &Value::Object(patch), &defaults);
-    Ok(())
-}
-
-/// Reads the on-disk TOML document without decrypting secrets.
-pub async fn read_document(path: &Path) -> Result<Value> {
-    let contents = tokio::fs::read_to_string(path).await?;
-    let document: Value = toml::from_str(&contents)?;
-    zip_cache::validate(&document)?;
-    Ok(document)
 }
 
 /// Persists `settings` to `path`, hashing passwords and encrypting secrets.
@@ -191,10 +226,23 @@ async fn write_atomic(path: &Path, contents: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::master_key::key_bytes;
+    use nadeko_core::master_key::MasterKey;
+    use nadeko_core::master_key::MasterKeySlot;
     use serde_json::json;
 
     const TEST_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn test_key() -> KeyBytes {
+        let key = MasterKey::from_hex(TEST_KEY).expect("valid key");
+        let slot = MasterKeySlot::new();
+        slot.set(key).expect("empty slot");
+        slot.bytes().expect("key")
+    }
+
+    async fn read_document(path: &Path) -> Value {
+        let contents = tokio::fs::read_to_string(path).await.expect("read config");
+        toml::from_str(&contents).expect("parse config")
+    }
 
     #[test]
     fn schema_defaults_match_the_legacy_document() {
@@ -231,7 +279,7 @@ mod tests {
         .await
         .expect("write legacy config");
 
-        let key = key_bytes(TEST_KEY).expect("key");
+        let key = test_key();
         assert!(
             import_legacy(&config_path, Some(&key))
                 .await
@@ -240,7 +288,7 @@ mod tests {
         assert!(home.path().join("config.json.bak").is_file());
         assert!(!home.path().join("config.json").is_file());
 
-        let document = read_document(&config_path).await.expect("read document");
+        let document = read_document(&config_path).await;
         assert_eq!(document["server_host"], "10.0.0.1");
         assert_eq!(document["username"], "bob");
         assert_eq!(document["speed_limit"], 2.5);
@@ -262,7 +310,7 @@ mod tests {
         init_defaults().expect("install schema");
         let home = tempfile::tempdir().expect("temp home");
         let config_path = home.path().join("config").join("config.toml");
-        let key = key_bytes(TEST_KEY).expect("key");
+        let key = test_key();
 
         let settings = json!({
             "username": "alice",
@@ -292,7 +340,7 @@ mod tests {
             .await
             .expect("save config");
 
-        let document = read_document(&config_path).await.expect("read document");
+        let document = read_document(&config_path).await;
         assert_eq!(document["speed_schedule"][0]["start_hour"], 1);
         assert_eq!(document["accounts"][0]["host"], "example.test");
         assert!(
@@ -312,6 +360,99 @@ mod tests {
         assert!(nadeko_core::security::is_valid_hash(
             loaded.value["password"].as_str().expect("password")
         ));
+    }
+
+    #[test]
+    fn merging_accounts_preserves_api_keys() {
+        init_defaults().expect("install schema");
+        let default = nadeko_core::config::default_settings();
+        let mut current = default.clone();
+        current["accounts"] = json!([
+            {
+                "host": "127.0.0.1",
+                "port": 8080,
+                "username": "alice",
+                "label": "alice",
+                "api_key": "alice-secret"
+            },
+            {
+                "host": "127.0.0.1",
+                "port": 8080,
+                "username": "bob",
+                "label": "bob",
+                "api_key": "bob-secret"
+            }
+        ]);
+
+        let incoming = json!({
+            "accounts": [
+                {
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "username": "alice",
+                    "label": "alice updated"
+                },
+                {
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "username": "bob",
+                    "label": "bob",
+                    "api_key": ""
+                },
+                {
+                    "host": "10.0.0.5",
+                    "port": 8080,
+                    "username": "carol",
+                    "label": "carol",
+                    "api_key": ""
+                }
+            ]
+        });
+
+        let merged = merge_config(&current, &incoming, &default);
+        let accounts = merged["accounts"].as_array().expect("accounts");
+        assert_eq!(accounts.len(), 3);
+        assert_eq!(accounts[0]["api_key"], "alice-secret");
+        assert_eq!(accounts[0]["label"], "alice updated");
+        assert_eq!(accounts[1]["api_key"], "bob-secret");
+        assert_eq!(accounts[2]["api_key"], "");
+    }
+
+    #[test]
+    fn merging_accounts_replaces_explicit_keys_and_deletes_missing_accounts() {
+        init_defaults().expect("install schema");
+        let default = nadeko_core::config::default_settings();
+        let mut current = default.clone();
+        current["accounts"] = json!([
+            {
+                "host": "127.0.0.1",
+                "port": 8080,
+                "username": "alice",
+                "api_key": "old"
+            },
+            {
+                "host": "127.0.0.1",
+                "port": 8080,
+                "username": "bob",
+                "api_key": "removed"
+            }
+        ]);
+        let incoming = json!({
+            "accounts": [
+                {
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "username": "alice",
+                    "api_key": "new"
+                }
+            ]
+        });
+
+        let merged = merge_config(&current, &incoming, &default);
+        let accounts = merged["accounts"].as_array().expect("accounts");
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0]["username"], "alice");
+        assert_eq!(accounts[0]["api_key"], "new");
     }
 
     #[test]
@@ -335,65 +476,6 @@ mod tests {
                 .any(|(_, path)| *path == "server_port"),
             "NADEKO_SERVER_PORT is resolved separately"
         );
-    }
-
-    #[test]
-    fn writable_settings_follow_the_schema() {
-        init_defaults().expect("install schema");
-        for key in [
-            "download_folder",
-            "speed_limit",
-            "speed_schedule",
-            "server_host",
-            "server_port",
-            "require_login",
-        ] {
-            assert!(is_writable_setting(key), "`{key}` should be writable");
-        }
-        for key in [
-            "server_api_key",
-            "password",
-            "username",
-            "theme_mode",
-            "accounts",
-            "retreat_to_tray",
-            "schema_version",
-            "unknown",
-        ] {
-            assert!(!is_writable_setting(key), "`{key}` should be rejected");
-        }
-    }
-
-    #[test]
-    fn settings_responses_hide_secrets_devices_and_credentials() {
-        init_defaults().expect("install schema");
-        let value = serde_json::json!({
-            "download_folder": "/downloads",
-            "speed_limit": 2.0,
-            "server_api_key": "secret",
-            "username": "admin",
-            "password": "hash",
-            "theme_mode": 1,
-            "accounts": [{"host": "127.0.0.1", "api_key": "secret"}],
-        });
-
-        let settings = shared_config::strip_paths(&value, |path| {
-            shared_config::path_is_secret(path)
-                || shared_config::path_is_device(path)
-                || SERVER_MANAGED_KEYS.contains(&path)
-        });
-
-        assert_eq!(settings["download_folder"], "/downloads");
-        assert_eq!(settings["speed_limit"], 2.0);
-        for key in [
-            "server_api_key",
-            "username",
-            "password",
-            "theme_mode",
-            "accounts",
-        ] {
-            assert!(settings.get(key).is_none(), "`{key}` leaked");
-        }
     }
 
     #[tokio::test]
@@ -429,7 +511,7 @@ mod tests {
         init_defaults().expect("install schema");
         let home = tempfile::tempdir().expect("temp home");
         let config_path = home.path().join("config").join("config.toml");
-        let key = key_bytes(TEST_KEY).expect("key");
+        let key = test_key();
         let oversized = zip_cache::MAX_DOWNLOAD_ZIP_CACHE_TTL_SECS + 1;
 
         let save_error = save_config(

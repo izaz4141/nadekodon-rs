@@ -11,9 +11,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'package:nadekodon/utils/platform_service.dart';
-import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/utils/io_service.dart';
-import 'package:nadekodon/utils/bridge_service.dart';
 
 enum DownloadStatus {
   queued,
@@ -129,26 +126,6 @@ Future<ResultType> openFile(String filePath) async {
   }
 }
 
-bool isValidHash(String input) {
-  // Mirrors security::is_valid_hash: a stored password is a valid PHC (Argon2)
-  // hash only if it starts with the "$argon2" prefix.
-  final trimmed = input.trim();
-  return trimmed.length >= 8 &&
-      trimmed.startsWith('\$argon2') &&
-      trimmed.contains('\$');
-}
-
-bool isValidMasterKey(String key) {
-  if (key.length != 64) return false;
-  for (int i = 0; i < 64; i += 2) {
-    final byteStr = key.substring(i, i + 2);
-    if (int.tryParse(byteStr, radix: 16) == null) {
-      return false;
-    }
-  }
-  return true;
-}
-
 Future<bool> showInFolder(String filePath) async {
   if (kIsWeb) return false;
   final file = File(filePath);
@@ -214,16 +191,4 @@ Future<bool> showInFolder(String filePath) async {
     log('Error opening folder: $e', level: LogLevel.error);
     return false;
   }
-}
-
-Future<String?> getMasterKey() async {
-  if (kIsWeb) return null;
-  final ioService = IOServiceFactory.create();
-  final configDir = await ioService.getConfigDir();
-  final masterKeyPath = '$configDir/${SettingsManager.masterKeyFile}';
-  if (await ioService.fileExists(masterKeyPath)) {
-    final encoded = await ioService.readFile(masterKeyPath);
-    return await BridgeService.d0(encoded);
-  }
-  return null;
 }

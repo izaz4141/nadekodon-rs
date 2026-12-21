@@ -1,16 +1,23 @@
 import 'package:nadekodon/utils/api_service/api_service.dart';
+import 'package:nadekodon/src/bindings/bindings.dart';
+
+import 'config.dart';
 
 final HttpApiService _http = HttpApiService();
 
-/// Native system operations. Since the embedded hub always runs a local server,
-/// status/settings/restart reroute to the HTTP implementation.
 mixin SystemRinfApi {
   Future<String?> getServerVersion() => _http.getServerVersion();
 
-  Future<Map<String, dynamic>?> getSettings() => _http.getSettings();
+  Future<Map<String, dynamic>?> getSettings() => getGlobalSettings();
 
-  Future<bool> saveSettings(Map<String, dynamic> settings) =>
-      _http.saveSettings(settings);
+  Future<bool> saveSettings(Map<String, dynamic> settings) async {
+    final result = await saveConfig(settings);
+    return result.success;
+  }
 
   Future<bool> restartServer() => _http.restartServer();
+
+  void startServer({required int port}) {
+    StartServer(port: port).sendSignalToRust();
+  }
 }

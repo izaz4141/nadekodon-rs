@@ -1,67 +1,47 @@
-import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/utils/helper.dart';
-
 class Account {
   final String host;
   final int port;
-  final String apiKey;
-  final String encryptedApiKey;
   final String username;
   final String label;
 
   Account({
     required this.host,
     required this.port,
-    required this.apiKey,
-    required this.encryptedApiKey,
     required this.username,
     String? label,
-  }) : label = label ?? host;
+  }) : label = (label == null || label.isEmpty) ? host : label;
 
-  static Future<Account> fromJson(Map<String, dynamic> json) async {
-    final apiKey = json['api_key'] ?? '';
-    final masterKey = await getMasterKey();
-
-    if (masterKey == null || apiKey.isEmpty) {
-      return Account(
-        host: json['host'] ?? '127.0.0.1',
-        port: json['port'] ?? 8080,
-        apiKey: apiKey,
-        encryptedApiKey: apiKey,
-        username: json['username'] ?? 'admin',
-        label: json['label'],
-      );
-    }
-
-    if (apiKey.startsWith('NDK:')) {
-      return Account(
-        host: json['host'] ?? '127.0.0.1',
-        port: json['port'] ?? 8080,
-        apiKey: apiKey,
-        encryptedApiKey: apiKey,
-        username: json['username'] ?? 'admin',
-        label: json['label'],
-      );
-    } else {
-      final encrypted = await SettingsManager.encryptKey(apiKey, masterKey);
-      return Account(
-        host: json['host'] ?? '127.0.0.1',
-        port: json['port'] ?? 8080,
-        apiKey: apiKey,
-        encryptedApiKey: encrypted ?? apiKey,
-        username: json['username'] ?? 'admin',
-        label: json['label'],
-      );
-    }
+  factory Account.fromJson(Map<String, dynamic> json) {
+    final host = json['host'] as String? ?? '127.0.0.1';
+    final label = json['label'] as String?;
+    return Account(
+      host: host,
+      port: (json['port'] as num?)?.toInt() ?? 8080,
+      username: json['username'] as String? ?? 'admin',
+      label: (label == null || label.isEmpty) ? host : label,
+    );
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'host': host,
-      'port': port,
-      'api_key': encryptedApiKey,
-      'username': username,
-      'label': label,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+    'host': host,
+    'port': port,
+    'username': username,
+    'label': label,
+  };
+
+  bool matches({
+    required String host,
+    required int port,
+    required String username,
+  }) => this.host == host && this.port == port && this.username == username;
+
+  @override
+  bool operator ==(Object other) =>
+      other is Account &&
+      other.host == host &&
+      other.port == port &&
+      other.username == username;
+
+  @override
+  int get hashCode => Object.hash(host, port, username);
 }

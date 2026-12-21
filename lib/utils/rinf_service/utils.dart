@@ -4,7 +4,6 @@ import 'package:nadekodon/utils/ytdlp_android.dart';
 
 import 'signal_helper.dart';
 
-/// Native (rinf FFI) URL/yt-dlp query operations.
 mixin UtilsRinfApi {
   Future<UrlQueryOutput?> queryUrl({
     String? id,

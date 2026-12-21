@@ -3,63 +3,143 @@ import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 import 'dart:convert';
 
 import 'package:nadekodon/src/bindings/bindings.dart';
-import 'package:nadekodon/utils/helper.dart';
 
 import 'signal_helper.dart';
 
-/// Persists a settings patch into this device's config document via the hub.
-/// Rust owns all writes; native-only (no hub on web).
-Future<bool> writeLocalConfig(
-  String configPath,
-  Map<String, dynamic> settings,
-) async {
+Future<bool> setNadekoHome(String path, String deviceId) async {
   try {
-    final masterKey = await getMasterKey();
     final id = newSignalId();
-    final signal = await awaitRustPush<SaveLocalConfigResponse>(
-      SaveLocalConfigResponse.rustSignalStream,
+    final signal = await awaitRustPush<SetNadekoHomeResponse>(
+      SetNadekoHomeResponse.rustSignalStream,
       matches: (m) => m.id == id,
-      send: () => SaveLocalConfigRequest(
+      send: () => SetNadekoHome(
         id: id,
-        configPath: configPath,
-        masterKey: masterKey,
-        settingsJson: jsonEncode(settings),
+        path: path,
+        deviceId: deviceId,
       ).sendSignalToRust(),
     );
     return signal?.success ?? false;
   } catch (e) {
-    log("Error persisting local config: $e", level: LogLevel.error);
+    log("Error setting Nadeko home: $e", level: LogLevel.error);
     return false;
   }
 }
 
-/// Reads this device's config document via the hub.
-/// `success && settings == null` means the config does not exist yet.
-Future<({bool success, String? error, Map<String, dynamic>? settings})>
-readLocalConfig(String configPath) async {
+Future<bool> initDatabase() async {
   try {
-    final masterKey = await getMasterKey();
     final id = newSignalId();
-    final signal = await awaitRustPush<LoadLocalConfigResponse>(
-      LoadLocalConfigResponse.rustSignalStream,
+    final signal = await awaitRustPush<InitDatabaseResponse>(
+      InitDatabaseResponse.rustSignalStream,
       matches: (m) => m.id == id,
-      send: () => LoadLocalConfigRequest(
+      send: () => InitDatabase(id: id).sendSignalToRust(),
+    );
+    return signal?.success ?? false;
+  } catch (e) {
+    log("Error initializing database: $e", level: LogLevel.error);
+    return false;
+  }
+}
+
+Future<bool> generateMasterKey() async {
+  try {
+    final id = newSignalId();
+    final signal = await awaitRustPush<GenerateMasterKeyResponse>(
+      GenerateMasterKeyResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => GenerateMasterKeyRequest(id: id).sendSignalToRust(),
+    );
+    return signal?.success ?? false;
+  } catch (e) {
+    log("Error generating master key: $e", level: LogLevel.error);
+    return false;
+  }
+}
+
+Future<
+  ({
+    bool success,
+    String? error,
+    Map<String, dynamic>? settings,
+    bool isFirstRun,
+  })
+>
+initConfig() async {
+  try {
+    final id = newSignalId();
+    final signal = await awaitRustPush<InitConfigResponse>(
+      InitConfigResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => InitConfig(id: id).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (
+        success: false,
+        error: 'hub did not respond',
+        settings: null,
+        isFirstRun: false,
+      );
+    }
+    Map<String, dynamic>? settings;
+    final json = signal.settingsJson;
+    if (signal.success && json != null && json.isNotEmpty) {
+      try {
+        settings = jsonDecode(json) as Map<String, dynamic>;
+      } catch (_) {}
+    }
+    return (
+      success: signal.success,
+      error: signal.error,
+      settings: settings,
+      isFirstRun: signal.isFirstRun,
+    );
+  } catch (e) {
+    log("Error initializing config: $e", level: LogLevel.error);
+    return (
+      success: false,
+      error: e.toString(),
+      settings: null,
+      isFirstRun: false,
+    );
+  }
+}
+
+Future<Map<String, dynamic>?> getGlobalSettings() async {
+  try {
+    final id = newSignalId();
+    final signal = await awaitRustPush<GlobalSettingsResponse>(
+      GlobalSettingsResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => GetGlobalSettingsRequest(id: id).sendSignalToRust(),
+    );
+    final json = signal?.settingsJson;
+    if (json != null && json.isNotEmpty) {
+      return jsonDecode(json) as Map<String, dynamic>;
+    }
+  } catch (e) {
+    log("Error reading global settings: $e", level: LogLevel.error);
+  }
+  return null;
+}
+
+Future<({bool success, String? error})> saveConfig(
+  Map<String, dynamic> settings,
+) async {
+  try {
+    final id = newSignalId();
+    final signal = await awaitRustPush<SaveConfigResponse>(
+      SaveConfigResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => SaveConfigRequest(
         id: id,
-        configPath: configPath,
-        masterKey: masterKey,
+        settingsJson: jsonEncode(settings),
       ).sendSignalToRust(),
     );
     if (signal == null) {
-      return (success: false, error: 'hub did not respond', settings: null);
+      return (success: false, error: 'hub did not respond');
     }
-    Map<String, dynamic>? settings;
-    final raw = signal.settingsJson;
-    if (signal.success && raw != null && raw.isNotEmpty) {
-      settings = jsonDecode(raw) as Map<String, dynamic>;
-    }
-    return (success: signal.success, error: signal.error, settings: settings);
+    return (success: signal.success, error: signal.error);
   } catch (e) {
-    log("Error reading local config: $e", level: LogLevel.error);
-    return (success: false, error: e.toString(), settings: null);
+    log("Error saving config: $e", level: LogLevel.error);
+    return (success: false, error: e.toString());
   }
 }

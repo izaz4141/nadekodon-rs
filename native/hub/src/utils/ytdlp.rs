@@ -1,8 +1,9 @@
 extern crate nadekodon_core as core;
 use core::utils::ytdlp::{get_ytdl_info, search};
 
-use crate::signals::{
-    QueryYtdlRequest, QueryYtdlResponse, SearchYtdlRequest, SearchYtdlResponse, YtdlFormat,
+use crate::signals::download::YtdlFormat;
+use crate::signals::ytdlp::{
+    QueryYtdlRequest, QueryYtdlResponse, SearchYtdlRequest, SearchYtdlResponse, YtdlItem,
     YtdlSearchResult,
 };
 use crate::utils::logger;
@@ -17,7 +18,7 @@ pub async fn handle_ytdl_query() {
         let result = get_ytdl_info(&url).await;
         let signal_to_send = match result {
             Ok(output) => {
-                let items: Vec<crate::signals::YtdlItem> = output
+                let items: Vec<YtdlItem> = output
                     .items
                     .into_iter()
                     .map(|item| {
@@ -48,7 +49,7 @@ pub async fn handle_ytdl_query() {
                             })
                             .collect();
 
-                        crate::signals::YtdlItem {
+                        YtdlItem {
                             name: item.name,
                             thumbnail: item.thumbnail,
                             videos,

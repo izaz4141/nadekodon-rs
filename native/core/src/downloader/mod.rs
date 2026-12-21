@@ -112,7 +112,7 @@ pub async fn start_download_manager(
         stalled_time: 30,
     };
 
-    DownloadManager::new(client, settings, context).await
+    DownloadManager::new(client, settings, context)
 }
 
 pub async fn query_url_info_internal(

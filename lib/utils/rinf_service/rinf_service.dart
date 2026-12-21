@@ -8,19 +8,21 @@ import 'package:nadekodon/utils/rinf_service/signal_helper.dart';
 import 'package:nadekodon/utils/rinf_service/system.dart';
 import 'package:nadekodon/utils/rinf_service/utils.dart';
 import 'package:nadekodon/utils/rinf_service/version.dart';
+import 'package:nadekodon/utils/settings.dart';
 
 export 'signal_helper.dart';
-export 'config.dart' show readLocalConfig, writeLocalConfig;
+export 'config.dart'
+    show
+        setNadekoHome,
+        initDatabase,
+        generateMasterKey,
+        initConfig,
+        saveConfig,
+        getGlobalSettings;
 export 'tagging.dart' show x0, d0;
 
 export 'package:nadekodon/src/bindings/bindings.dart';
 
-/// The native (rinf FFI) implementation of the [`ApiServiceContract`].
-///
-/// Download/auth operations talk to the embedded hub directly via signals.
-/// Operations where the local server (or GitHub) already answers over HTTP
-/// reroute to [`HttpApiService`]. Live/push data (`addDownloadRequests`,
-/// `downloadListStream`) comes from rust signals.
 class RinfApiService
     with
         AuthRinfApi,
@@ -54,17 +56,29 @@ class RinfApiService
       _http.login(username: username, password: password);
 
   @override
-  Future<String?> testLogin({
+  Future<bool> testLogin({
     required String host,
     required int port,
     required String username,
     required String password,
-  }) => _http.testLogin(
-    host: host,
-    port: port,
-    username: username,
-    password: password,
-  );
+  }) async {
+    final result = await testLoginSignal(
+      host: host,
+      port: port,
+      username: username,
+      password: password,
+    );
+    return result.success;
+  }
+
+  @override
+  Future<bool> regenerateApiKey() async {
+    final result = await regenerateApiKeySignal();
+    if (result.success) {
+      await SettingsManager.reloadConfig();
+    }
+    return result.success;
+  }
 
   @override
   Future<bool> changeCredentials({
@@ -72,16 +86,27 @@ class RinfApiService
     String? newUsername,
     String? newPassword,
     int? serverPort,
-  }) => _http.changeCredentials(
-    currentPassword: currentPassword,
-    newUsername: newUsername,
-    newPassword: newPassword,
-    serverPort: serverPort,
-  );
+  }) async {
+    final result = await updateCredentialsSignal(
+      currentPassword: currentPassword,
+      newUsername: newUsername,
+      newPassword: newPassword,
+      serverPort: serverPort,
+    );
+    return result.success;
+  }
 
   @override
-  Future<bool> verifyPassword(String password) =>
-      _http.verifyPassword(password);
+  Future<bool> verifyPassword(String password) async {
+    final username = SettingsManager.username.value;
+    final result = await loginSignal(
+      iuser: username,
+      ipass: password,
+      ruser: username,
+      rpass: password,
+    );
+    return result.success;
+  }
 
   @override
   String getDownloadUrl(String id) => _http.getDownloadUrl(id);

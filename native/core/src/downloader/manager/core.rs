@@ -132,7 +132,7 @@ async fn prune_unrestorable_torrents(
 }
 
 impl DownloadManager {
-    pub async fn new(
+    pub fn new(
         client: reqwest::Client,
         settings: DMSettings,
         context: std::sync::Weak<AppContext>,

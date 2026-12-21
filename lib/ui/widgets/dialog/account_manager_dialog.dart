@@ -3,10 +3,8 @@ import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 import 'package:flutter/foundation.dart';
 import 'package:nadekodon/models/account.dart';
 import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/utils/platform_service.dart';
+import 'package:nadekodon/utils/bridge_service.dart';
 import 'package:nadekodon/ui/widgets/dialog/add_account_dialog.dart';
-
-// ignore: unused_import
 
 class AccountManagerDialog extends StatelessWidget {
   const AccountManagerDialog({super.key});
@@ -29,23 +27,31 @@ class AccountManagerDialog extends StatelessWidget {
                     kIsWeb ? Icons.public : Icons.home,
                     size: AppTheme.iconMD * AppTheme.iconScale(context),
                   ),
-                  title: Text(kIsWeb ? "Web Session" : "Local Session"),
+                  title: Text(kIsWeb ? "Logout" : "Local Session"),
                   subtitle: Text(
                     kIsWeb ? Uri.base.origin : "Internal Rust Backend",
                   ),
-                  trailing: SettingsManager.serverHost.value == '127.0.0.1'
+                  trailing: !kIsWeb && SettingsManager.currentAccount == null
                       ? Icon(
                           Icons.check,
                           size: AppTheme.iconMD * AppTheme.iconScale(context),
                           color: Colors.green,
                         )
                       : null,
-                  onTap: () {
-                    SettingsManager.switchToLocal();
+                  onTap: () async {
+                    if (kIsWeb) {
+                      SettingsManager.isLoggedIn.value = false;
+                      await BridgeService.logout();
+                      if (!context.mounted) return;
+                      Navigator.pop(context);
+                      return;
+                    }
+                    await SettingsManager.switchToLocal();
+                    if (!context.mounted) return;
                     Navigator.pop(context);
                   },
                 ),
-                if (!PlatformService().isRemote) ...[
+                if (!kIsWeb) ...[
                   const Divider(),
                   if (accounts.isEmpty)
                     const Padding(
@@ -87,8 +93,12 @@ class AccountManagerDialog extends StatelessWidget {
                                       AppTheme.iconMD *
                                       AppTheme.iconScale(context),
                                 ),
-                                onPressed: () {
-                                  SettingsManager.removeAccount(account);
+                                onPressed: () async {
+                                  await BridgeService.removeAccount(
+                                    host: account.host,
+                                    port: account.port,
+                                    username: account.username,
+                                  );
                                 },
                               ),
                             ],

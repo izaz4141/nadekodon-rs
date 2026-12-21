@@ -3,18 +3,17 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:nadeko_ui/nadeko_ui.dart'
+    show LogLevel, LogService, getDeviceId, log, logLevelFromString;
+import 'package:nadekodon/src/bindings/bindings.dart';
 import 'package:nadekodon/ui/app.dart';
 import 'package:nadekodon/utils/app_lifecycle.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 import 'package:nadekodon/utils/cli_args.dart';
 import 'package:nadekodon/utils/file_association_service.dart';
-import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/io_service.dart';
-import 'package:nadeko_ui/nadeko_ui.dart'
-    show LogLevel, LogService, log, logLevelFromString;
 import 'package:nadekodon/utils/notification_service.dart';
 import 'package:nadekodon/utils/platform_service.dart';
-import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/single_instance.dart';
 import 'package:nadekodon/utils/system_service.dart';
@@ -22,9 +21,6 @@ import 'package:nadekodon/utils/updater.dart';
 import 'package:nadekodon/utils/window_service.dart';
 import 'package:rinf/rinf.dart';
 
-/// [args] is the command line the engine handed us. The Flutter engine never
-/// populates `Platform.executableArguments`, so this is the only way to see
-/// what the process was launched with.
 Future<void> main(List<String> args) async {
   runZonedGuarded(
     () async {
@@ -44,7 +40,6 @@ Future<void> main(List<String> args) async {
         await initializeRust(assignRustSignal);
         _initRustSignalLogger();
 
-        // Cli args handler
         final io = IOServiceFactory.create();
         final action = await parseCliArgs(args, io);
         await action.run();
@@ -65,6 +60,25 @@ Future<void> main(List<String> args) async {
         OpenTargetService.instance.setStartupTarget(startupTarget);
       }
 
+      if (!kIsWeb) {
+        final io = IOServiceFactory.create();
+        final configDir = await io.getConfigDir();
+        final deviceId = await getDeviceId();
+        if (!await BridgeService.setNadekoHome(configDir, deviceId)) {
+          log(
+            'Failed to initialize Nadeko home at $configDir',
+            level: LogLevel.error,
+          );
+          io.exit(1);
+          return;
+        }
+        if (!await BridgeService.initDatabase()) {
+          log('Failed to initialize the database', level: LogLevel.error);
+          io.exit(1);
+          return;
+        }
+      }
+
       await BridgeService.init();
       await SettingsManager.init();
       await SystemService().init();
@@ -72,22 +86,8 @@ Future<void> main(List<String> args) async {
       if (!kIsWeb) {
         await cleanupOldFiles();
         await _registerFileAssociation();
-        await SettingsManager.sendAllSettings();
-        final torrentPath = await SettingsManager.getTorrentPersistencePath();
-        InitTorrentPersistenceRequest(
-          id: newSignalId(),
-          path: torrentPath,
-        ).sendSignalToRust();
-        final dbPath = await SettingsManager.getDatabasePath();
-        InitDatabaseRequest(id: newSignalId(), path: dbPath).sendSignalToRust();
         NotificationService().startListening();
-        final masterKey = await getMasterKey();
-        StartServerRequest(
-          id: newSignalId(),
-          port: SettingsManager.serverPort.value,
-          masterKey: masterKey!,
-          configPath: SettingsManager.configPath,
-        ).sendSignalToRust();
+        BridgeService.startServer(port: SettingsManager.serverPort.value);
       }
 
       if (PlatformService.isDesktop) {
@@ -125,7 +125,6 @@ Future<void> main(List<String> args) async {
   );
 }
 
-/// Offers this build to Windows in the "Open with" list, if it is not already.
 Future<void> _registerFileAssociation() async {
   if (!PlatformService.isWindows) return;
   try {

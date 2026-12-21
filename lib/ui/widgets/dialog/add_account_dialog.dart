@@ -1,11 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
-import 'package:nadekodon/models/account.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
-import 'package:nadekodon/utils/settings.dart';
-import 'package:nadekodon/utils/helper.dart';
-
-// ignore: unused_import
 
 class AddAccountDialog extends StatefulWidget {
   const AddAccountDialog({super.key});
@@ -24,8 +19,8 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
   final _labelCtrl = TextEditingController();
 
   bool _isTesting = false;
+  bool _isSaving = false;
   String? _testResult;
-  String? _retrievedApiKey;
   bool _connectionSuccess = false;
 
   @override
@@ -194,8 +189,14 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
           child: Text("Cancel", style: textTheme.bodyMedium),
         ),
         FilledButton(
-          onPressed: _connectionSuccess ? _saveAccount : null,
-          child: Text("Save", style: textTheme.bodyMedium),
+          onPressed: _connectionSuccess && !_isSaving ? _saveAccount : null,
+          child: _isSaving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text("Save", style: textTheme.bodyMedium),
         ),
       ],
     );
@@ -223,10 +224,9 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
         password: password,
       );
 
-      if (success != null) {
+      if (success) {
         setState(() {
           _connectionSuccess = true;
-          _retrievedApiKey = success; // success returns api key
           _testResult = "Connection Successful!";
         });
       } else {
@@ -248,28 +248,35 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
     }
   }
 
-  void _saveAccount() async {
-    if (!_connectionSuccess || _retrievedApiKey == null) return;
+  Future<void> _saveAccount() async {
+    if (!_connectionSuccess || _isSaving) return;
 
-    final masterKey = await getMasterKey();
-    if (masterKey == null) return;
+    setState(() {
+      _isSaving = true;
+      _testResult = null;
+    });
 
-    final encrypted = await SettingsManager.encryptKey(
-      _retrievedApiKey!,
-      masterKey,
-    );
-
-    final account = Account(
-      host: '$_protocol${_hostCtrl.text}',
+    final host = '$_protocol${_hostCtrl.text}';
+    final label = _labelCtrl.text.trim().isEmpty
+        ? _hostCtrl.text
+        : _labelCtrl.text.trim();
+    final result = await BridgeService.addAccount(
+      host: host,
       port: int.parse(_portCtrl.text),
-      apiKey: _retrievedApiKey!,
-      encryptedApiKey: encrypted ?? _retrievedApiKey!,
       username: _usernameCtrl.text,
-      label: _labelCtrl.text.isEmpty ? _hostCtrl.text : _labelCtrl.text,
+      password: _passwordCtrl.text,
+      label: label,
     );
-    SettingsManager.addAccount(account);
 
     if (!mounted) return;
+    if (!result.success) {
+      setState(() {
+        _isSaving = false;
+        _connectionSuccess = false;
+        _testResult = result.error ?? "Failed to save account";
+      });
+      return;
+    }
     Navigator.pop(context);
   }
 }

@@ -1,4 +1,4 @@
-use crate::signals::LogSignal;
+use crate::signals::server::LogSignal;
 use rinf::RustSignal;
 
 fn _log(level: &str, message: &str) {

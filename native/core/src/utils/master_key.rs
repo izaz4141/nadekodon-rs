@@ -1,42 +1,41 @@
-use nadeko_core::master_key::{KeyBytes, MasterKey, MasterKeyError, MasterKeySlot};
-use uuid::Uuid;
+use std::path::Path;
 
-/// Builds an owned key copy from the 64-character hex key the app stores.
-pub fn key_bytes(hex_key: &str) -> Result<KeyBytes, MasterKeyError> {
-    let key = MasterKey::from_hex(hex_key)?;
+use nadeko_core::master_key::{
+    KeyBytes, KeySource, MASTER_KEY_LEN, MasterKey, MasterKeyConfig, MasterKeyError, MasterKeySlot,
+    MasterKeyStore,
+};
+
+const CONFIG: MasterKeyConfig = MasterKeyConfig {
+    env_var: "NADEKO_SERVER_MASTER_KEY",
+    key_file_prefix: "nadekodon-mk1:",
+    tag_prefix: "nadekodon",
+};
+
+fn store(home: &Path) -> MasterKeyStore {
+    MasterKeyStore::at_home(home, CONFIG)
+}
+
+/// Loads the master key for `home` or creates and persists a new one.
+///
+/// An existing file is never overwritten. Any read, decode or validation
+/// failure is returned as an error so the caller cannot silently replace a key
+/// that may still decrypt stored data.
+pub fn resolve(home: &Path, device_id: &str) -> Result<(MasterKey, KeySource), MasterKeyError> {
+    store(home).resolve(device_id)
+}
+
+/// Reads the master key for `home` without creating or replacing it.
+pub fn read_existing(
+    home: &Path,
+    device_id: &str,
+) -> Result<(MasterKey, KeySource), MasterKeyError> {
+    store(home).read_existing(device_id)
+}
+
+/// Builds an owned key copy for tests that need a fixed key.
+pub fn key_for_test(bytes: [u8; MASTER_KEY_LEN]) -> KeyBytes {
+    let key = MasterKey::from_hex(&hex::encode(bytes)).expect("test key is valid hex");
     let slot = MasterKeySlot::new();
-    slot.set(key)?;
-    slot.bytes()
-}
-
-/// Generates a fresh 64-character hex master key.
-pub fn generate_master_key() -> String {
-    let mut key = String::with_capacity(64);
-    key.push_str(&Uuid::new_v4().simple().to_string());
-    key.push_str(&Uuid::new_v4().simple().to_string());
-    key
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_bytes_accepts_a_hex_key() {
-        let key = key_bytes(&"11".repeat(32)).expect("valid key");
-        let encrypted = key.encrypt("secret").expect("encrypt");
-        assert_eq!(key.decrypt(&encrypted).expect("decrypt"), "secret");
-    }
-
-    #[test]
-    fn invalid_hex_is_rejected() {
-        assert!(key_bytes("not-a-key").is_err());
-    }
-
-    #[test]
-    fn generated_keys_are_valid_hex() {
-        let key = generate_master_key();
-        assert_eq!(key.len(), 64);
-        assert!(key_bytes(&key).is_ok());
-    }
+    slot.set(key).expect("an empty slot accepts the first key");
+    slot.bytes().expect("the slot holds a key")
 }

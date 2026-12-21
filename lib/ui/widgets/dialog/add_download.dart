@@ -183,10 +183,7 @@ class _AddDownloadDialogState extends State<_AddDownloadDialog> {
     final io = IOServiceFactory.create();
 
     if (widget.forceLocal) {
-      final result = await BridgeService.readLocalConfig(
-        '${await io.getConfigDir()}/config/config.toml',
-      );
-      final configured = result.settings?['download_folder'] as String? ?? '';
+      final configured = SettingsManager.downloadFolder.value;
       final local =
           configured.isNotEmpty && await io.directoryExists(configured);
       final dir = local ? configured : await io.getDownloadsDir();

@@ -1,9 +1,2 @@
-pub mod auth;
-pub mod docs;
-pub mod nadeko;
-pub mod observability;
-pub mod qbittorrent;
-pub mod ratelimit;
-pub mod response;
-pub mod security;
-pub mod server;
+pub mod routers;
+pub mod utils;

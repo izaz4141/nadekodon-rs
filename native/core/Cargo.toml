@@ -1,31 +1,31 @@
 [package]
 name = "nadekodon-core"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [lib]
 path = "src/lib.rs"
 
 [dependencies]
-nadeko-core = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.16", features = ["torrent"] }
-nadeko-server = { git = "https://github.com/izaz4141/nadeko-rs", tag = "v0.0.16" }
-serde = { version = "1.0.219", features = ["derive"] }
-tokio = { version = "1.50.0", features = ["full"] }
-reqwest = { version = "0.12.23", features = ["json", "stream", "gzip", "brotli", "deflate", "http2", "rustls-tls", "blocking", "cookies"] }
-uuid = { version = "1.18.0", features = ["v4"] }
-time = { version = "0.3.41", features = ["macros", "formatting", "parsing", "local-offset"] }
-futures = "0.3.31"
-anyhow = "1.0.99"
-openssl = { version = "0.10.74", features = ["vendored"] }
-indexmap = { version = "2.2.6", features = ["serde"] }
-serde_json = "1.0"
-toml = { version = "1.2.1", features = ["preserve_order"] }
-utoipa = { version = "5.4.0", features = ["macros"] }
-sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio"] }
-librqbit = "8.1.1"
-hex = "0.4.3"
-semver = "1.0.27"
-tempfile = "3.24.0"
+nadeko-core = { workspace = true, features = ["torrent"] }
+nadeko-server.workspace = true
+serde.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+uuid.workspace = true
+time.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+openssl.workspace = true
+indexmap.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+utoipa.workspace = true
+sqlx.workspace = true
+librqbit.workspace = true
+hex.workspace = true
+semver.workspace = true
+tempfile.workspace = true
 
 [package.metadata.cargo-machete]
 ignored = ["openssl"]

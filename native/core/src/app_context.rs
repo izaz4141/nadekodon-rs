@@ -1,138 +1,447 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use nadeko_core::master_key::KeyBytes;
-use nadeko_server::attachment::{CachedArtifact, ZipCache};
-use serde_json::Value;
-use tokio::sync::{Notify, OnceCell, RwLock};
+use anyhow::Result;
+use nadeko_core::config::{
+    AppConfig, config_file_mtime, default_settings, environment_server_port, is_local_host,
+    is_unusable_config, load_config, path_is_secret, readonly_default_config, strip_paths,
+};
+use nadeko_core::master_key::{KeyBytes, MasterKey, MasterKeyError, MasterKeySlot};
+use nadeko_core::security;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, OnceCell, RwLock, broadcast, watch};
+use uuid::Uuid;
 
 use crate::downloader::manager::DownloadManager;
 use crate::utils::config;
 use crate::utils::database::DatabaseManager;
 use crate::utils::logger;
+use crate::utils::paths;
 use crate::utils::types::DMSettings;
-use nadeko_core::config::{
-    AppConfig, config_file_mtime, is_unusable_config, readonly_default_config,
-};
 
-/// Locks a mutex, ignoring poisoning so a panic elsewhere cannot take the
-/// config down with it.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+#[derive(Debug)]
+pub struct OperationSignals {
+    pub restart_server: Arc<Notify>,
+    shutdown: watch::Sender<bool>,
+    pub database_done: Arc<Notify>,
 }
 
-/// Result of a configuration save request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SaveOutcome {
-    /// The settings were written and the in-memory copy was refreshed.
-    Saved,
-    /// The configuration is read-only, so nothing was written.
-    SkippedReadOnly,
+impl OperationSignals {
+    pub fn new() -> Self {
+        let (shutdown, _) = watch::channel(false);
+        Self {
+            restart_server: Arc::new(Notify::new()),
+            shutdown,
+            database_done: Arc::new(Notify::new()),
+        }
+    }
+
+    pub fn request_restart(&self) {
+        self.restart_server.notify_waiters();
+    }
+
+    pub fn request_shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
+
+    pub fn shutdown_requested(&self) -> bool {
+        *self.shutdown.borrow()
+    }
+
+    pub async fn wait_for_shutdown(&self) {
+        let mut shutdown = self.shutdown.subscribe();
+        if *shutdown.borrow() {
+            return;
+        }
+        let _ = shutdown.changed().await;
+    }
+}
+
+impl Default for OperationSignals {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 struct ArchiveCache {
-    cache: Arc<ZipCache>,
+    cache: Arc<nadeko_server::attachment::ZipCache>,
     dir: tempfile::TempDir,
 }
 
-#[derive(Clone)]
 pub struct AppContext {
-    dm: Arc<RwLock<Option<Arc<DownloadManager>>>>,
-    db: Arc<RwLock<Option<Arc<DatabaseManager>>>>,
+    db: OnceCell<Arc<DatabaseManager>>,
+    client: reqwest::Client,
     config: Arc<RwLock<Option<Arc<AppConfig>>>>,
+    pub operation_signals: Arc<OperationSignals>,
+    pub version: OnceCell<String>,
+    master_key: MasterKeySlot,
+    dm: Arc<RwLock<Option<Arc<DownloadManager>>>>,
     archive_cache: Arc<OnceCell<ArchiveCache>>,
-    master_key: Arc<Mutex<String>>,
-    pub shutdown_signal: Arc<Notify>,
+    add_download_tx: broadcast::Sender<crate::signals::AddDownloadRequest>,
 }
 
 impl fmt::Debug for AppContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppContext")
-            .field("dm", &self.dm)
-            .field("shutdown_signal", &self.shutdown_signal)
+            .field("operation_signals", &self.operation_signals)
             .finish()
     }
 }
 
 impl AppContext {
-    pub async fn new(
-        dm_client: reqwest::Client,
-        dm_settings: DMSettings,
-        shutdown_signal: Arc<Notify>,
-    ) -> Arc<Self> {
-        let context = Arc::new(AppContext {
-            dm: Arc::new(RwLock::new(None)),
-            db: Arc::new(RwLock::new(None)),
+    pub fn new(client: reqwest::Client) -> Arc<Self> {
+        let (add_download_tx, _) = broadcast::channel(16);
+        Arc::new(AppContext {
+            db: OnceCell::new(),
+            client,
             config: Arc::new(RwLock::new(None)),
+            operation_signals: Arc::new(OperationSignals::new()),
+            version: OnceCell::new(),
+            master_key: MasterKeySlot::new(),
+            dm: Arc::new(RwLock::new(None)),
             archive_cache: Arc::new(OnceCell::new()),
-            master_key: Arc::new(Mutex::new(String::new())),
-            shutdown_signal,
-        });
-
-        let weak_context = Arc::downgrade(&context);
-        let dm = DownloadManager::new(dm_client, dm_settings, weak_context).await;
-
-        *context.dm.write().await = Some(dm);
-
-        context
+            add_download_tx,
+        })
     }
 
-    pub async fn dm(&self) -> Arc<DownloadManager> {
-        self.dm
-            .read()
+    pub fn subscribe_add_download(
+        &self,
+    ) -> broadcast::Receiver<crate::signals::AddDownloadRequest> {
+        self.add_download_tx.subscribe()
+    }
+
+    pub fn notify_add_download(&self, request: crate::signals::AddDownloadRequest) {
+        let _ = self.add_download_tx.send(request);
+    }
+
+    pub async fn version(&self) -> &str {
+        self.version
+            .get_or_init(|| async {
+                if let Ok(content) = std::fs::read_to_string("./assets/docs/pubspec.yaml") {
+                    let (version, build) = crate::utils::version::parse_pubspec_version(&content);
+                    if let Some(version) = version {
+                        return match build {
+                            Some(build) => format!("{}+{}", version, build),
+                            None => version,
+                        };
+                    }
+                }
+                "Unknown".to_string()
+            })
             .await
-            .as_ref()
-            .expect("DownloadManager not initialized")
-            .clone()
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    /// Stores the process-wide master key. Succeeds when no key is set or when
+    /// the supplied key matches the stored one; a different key is rejected.
+    pub fn set_master_key(&self, key: MasterKey) -> Result<(), MasterKeyError> {
+        self.master_key.install(key)
+    }
+
+    /// Returns a zeroized-on-drop copy of the master key for use across an
+    /// `await`.
+    pub fn master_key_bytes(&self) -> Result<KeyBytes, MasterKeyError> {
+        self.master_key.bytes()
+    }
+
+    pub fn has_master_key(&self) -> bool {
+        self.master_key.is_set()
+    }
+
+    /// Reports whether the installed key equals `key`.
+    pub fn master_key_matches(&self, key: &MasterKey) -> bool {
+        self.master_key.matches(key)
     }
 
     pub async fn db(&self) -> Arc<DatabaseManager> {
-        self.try_db()
-            .await
-            .expect("DatabaseManager not initialized")
+        self.db
+            .get()
+            .unwrap_or_else(|| {
+                let bt = std::backtrace::Backtrace::force_capture();
+                panic!("DatabaseManager not initialized; called from:\n{bt}")
+            })
+            .clone()
     }
 
     /// Database handle when [`Self::init_database`] has completed.
     pub async fn try_db(&self) -> Option<Arc<DatabaseManager>> {
-        self.db.read().await.clone()
+        self.db.get().cloned()
     }
 
-    /// Sets the master key for config secrets. Call before [`Self::init_config`].
-    pub fn set_master_key(&self, master_key: String) -> anyhow::Result<()> {
-        crate::utils::master_key::key_bytes(&master_key)?;
-        *lock(&self.master_key) = master_key;
-        Ok(())
-    }
-
-    /// The configured master key as hex, or an empty string when unset.
-    pub fn master_key_hex(&self) -> String {
-        lock(&self.master_key).clone()
-    }
-
-    /// Builds the key used for secrets and JWTs, failing when it is unset or
-    /// invalid.
-    pub fn master_key_bytes(&self) -> anyhow::Result<KeyBytes> {
-        let hex_key = lock(&self.master_key);
-        if hex_key.trim().is_empty() {
-            anyhow::bail!("Master key is not set");
+    /// Returns the download manager, creating it from the current config on
+    /// first use.
+    pub async fn dm(self: &Arc<Self>) -> Arc<DownloadManager> {
+        if let Some(dm) = self.dm.read().await.clone() {
+            return dm;
         }
-        Ok(crate::utils::master_key::key_bytes(&hex_key)?)
+
+        let mut write = self.dm.write().await;
+        if let Some(dm) = write.clone() {
+            return dm;
+        }
+
+        let value = self
+            .config
+            .read()
+            .await
+            .as_ref()
+            .map(|config| config.value.clone())
+            .unwrap_or_else(default_settings);
+        let settings = dm_settings(&value);
+        let dm = DownloadManager::new(self.client.clone(), settings, Arc::downgrade(self));
+        let torrent_dir = PathBuf::from(format!("{}/config/torrent_data", paths::nadeko_home()));
+        dm.init_torrent_session(torrent_dir).await;
+        *write = Some(dm.clone());
+        dm
     }
 
-    /// Whether [`AppContext::init_config`] has already loaded a config.
+    async fn apply_dm_settings(&self, value: &Value) {
+        let dm = self.dm.read().await.clone();
+        if let Some(dm) = dm
+            && let Err(error) = dm.update_settings(dm_settings(value)).await
+        {
+            logger::error(&format!("Failed to apply download settings: {error:?}"));
+        }
+    }
+
     pub async fn is_config_loaded(&self) -> bool {
         self.config.read().await.is_some()
     }
 
+    pub async fn cfg(&self) -> Arc<AppConfig> {
+        let current = self
+            .config
+            .read()
+            .await
+            .as_ref()
+            .unwrap_or_else(|| {
+                let bt = std::backtrace::Backtrace::force_capture();
+                panic!("No config loaded; called from:\n{bt}")
+            })
+            .clone();
+        let current_path = current.path.clone();
+        let current_mtime = current.mtime;
+
+        let observed_mtime = config_file_mtime(&current_path).await;
+
+        let need_reload = match observed_mtime {
+            Some(mtime) => mtime != current_mtime,
+            None => {
+                if !current.writable && current_mtime != 0 {
+                    let refreshed =
+                        readonly_default_config(current_path.to_string_lossy().into_owned(), 0);
+                    *self.config.write().await = Some(refreshed.clone());
+                    self.apply_cached_ttl(&refreshed).await;
+                    return refreshed;
+                }
+                false
+            }
+        };
+
+        if !need_reload {
+            return current;
+        }
+
+        let mut write = self.config.write().await;
+        let key = self.master_key_bytes().ok();
+        match load_config(current_path.to_string_lossy().into_owned(), key.as_ref()).await {
+            Ok(new_config) => {
+                *write = Some(new_config.clone());
+                self.apply_cached_ttl(&new_config).await;
+                self.apply_dm_settings(&new_config.value).await;
+                new_config
+            }
+            Err(e) => {
+                logger::error(&format!("Failed to reload config: {}", e));
+                if is_unusable_config(&e) {
+                    let rejected = readonly_default_config(
+                        current_path.to_string_lossy().into_owned(),
+                        observed_mtime.unwrap_or(0),
+                    );
+                    *write = Some(rejected.clone());
+                    self.apply_cached_ttl(&rejected).await;
+                    rejected
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    /// Loads the config file at `path`, or bootstraps a default config when the
+    /// file is missing. Returns `true` when a default config was created
+    /// (first run). An existing file that cannot be read or parsed is never
+    /// overwritten: the process runs on read-only defaults instead.
+    pub async fn init_config(&self, path: String) -> Result<bool> {
+        let key = self.master_key_bytes().ok();
+        let (app_config, is_first_run) = config::load_or_bootstrap(path, key.as_ref()).await?;
+        *self.config.write().await = Some(app_config.clone());
+        self.apply_cached_ttl(&app_config).await;
+        self.apply_dm_settings(&app_config.value).await;
+        self.normalize_credentials().await?;
+        Ok(is_first_run)
+    }
+
+    /// Ensures the stored server credentials are usable: a non-empty username,
+    /// a hashed password and a generated API key when none is stored.
+    async fn normalize_credentials(&self) -> Result<()> {
+        let app_config = self.cfg().await;
+        if !app_config.writable || !self.has_master_key() {
+            return Ok(());
+        }
+
+        let mut patch = serde_json::Map::new();
+
+        let username = app_config
+            .value
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if username.is_empty() {
+            patch.insert("username".to_string(), json!("admin"));
+        }
+
+        let password = app_config
+            .value
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let hashes_empty = security::is_valid_hash(password)
+            && security::validate_password(password, "").unwrap_or(false);
+        if !security::is_valid_hash(password) || hashes_empty {
+            let password = if password.trim().is_empty() || hashes_empty {
+                "admin"
+            } else {
+                password
+            };
+            patch.insert("password".to_string(), json!(password));
+        }
+
+        let api_key = app_config
+            .value
+            .get("server_api_key")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if config::is_unusable_api_key(api_key) {
+            patch.insert(
+                "server_api_key".to_string(),
+                json!(Uuid::new_v4().to_string()),
+            );
+        }
+
+        if patch.is_empty() {
+            return Ok(());
+        }
+
+        self.update_config(&Value::Object(patch)).await
+    }
+
+    /// Returns the current config with secrets stripped, suitable for sending
+    /// to the client.
+    pub async fn client_config(&self) -> Value {
+        strip_paths(&self.cfg().await.value, path_is_secret)
+    }
+
+    /// Merges `partial` into the current config and persists it.
+    ///
+    /// Objects merge recursively, arrays replace wholesale except accounts,
+    /// which keep a stored API key when the incoming account omits or blanks
+    /// it, and `null` resets a path to its schema default. An empty string for
+    /// a secret path is dropped, so a partial save can't wipe a stored
+    /// credential.
+    pub async fn update_config(&self, partial: &Value) -> Result<()> {
+        let current = self.cfg().await.value.clone();
+
+        let mut incoming = partial.clone();
+        for (path, spec) in &nadeko_core::config::schema().entries {
+            if !spec.secret {
+                continue;
+            }
+            let empty = incoming
+                .get(path)
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(false);
+            if empty && let Some(map) = incoming.as_object_mut() {
+                map.remove(path);
+            }
+        }
+
+        let mut merged = config::merge_config(&current, &incoming, &default_settings());
+
+        if let Some(new_port) = incoming.get("server_port").and_then(Value::as_u64) {
+            let host = incoming
+                .get("server_host")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    current
+                        .get("server_host")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            let old_port = current
+                .get("server_port")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let effective_port = environment_server_port().unwrap_or(new_port);
+            if is_local_host(&host)
+                && effective_port != old_port
+                && let Some(accounts) = merged.get_mut("accounts").and_then(Value::as_array_mut)
+            {
+                for account in accounts.iter_mut() {
+                    let local = account
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .map(is_local_host)
+                        .unwrap_or(false);
+                    if local {
+                        account["port"] = json!(effective_port);
+                    }
+                }
+            }
+        }
+
+        self.save_config(&merged).await
+    }
+
+    pub async fn save_config(&self, settings: &Value) -> Result<()> {
+        let app_config = self
+            .config
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Config not initialized"))?;
+
+        if !app_config.writable {
+            logger::warn("Config is read-only; skipping save");
+            return Ok(());
+        }
+
+        let master_key = self.master_key_bytes()?;
+        config::save_config(&app_config.path, settings, &master_key).await?;
+
+        let new_config = load_config(
+            app_config.path.to_string_lossy().into_owned(),
+            Some(&master_key),
+        )
+        .await?;
+        *self.config.write().await = Some(new_config.clone());
+        self.apply_cached_ttl(&new_config).await;
+        self.apply_dm_settings(&new_config.value).await;
+        Ok(())
+    }
+
     /// Shared download archive cache in a process-private temp directory,
-    /// created with the configured TTL on first use. Holds the config read
-    /// lock while initializing so a concurrent save cannot leave the cache
-    /// with a stale TTL.
-    async fn zip_cache(&self) -> anyhow::Result<&ArchiveCache> {
+    /// created with the configured TTL on first use.
+    async fn zip_cache(&self) -> Result<&ArchiveCache> {
         let config = self.config.read().await;
         let ttl = match config.as_ref() {
             Some(config) => crate::utils::zip_cache::duration(&config.value)?,
@@ -144,7 +453,7 @@ impl AppContext {
                 let dir = tempfile::Builder::new()
                     .prefix("nadekodon-download-zips-")
                     .tempdir()?;
-                let cache = Arc::new(ZipCache::new(dir.path(), ttl)?);
+                let cache = Arc::new(nadeko_server::attachment::ZipCache::new(dir.path(), ttl)?);
                 Ok::<_, anyhow::Error>(ArchiveCache { cache, dir })
             })
             .await?;
@@ -157,9 +466,9 @@ impl AppContext {
     /// cannot include itself while it is being written.
     pub async fn get_or_build_archive(
         &self,
-        id: uuid::Uuid,
+        id: Uuid,
         source: &Path,
-    ) -> anyhow::Result<CachedArtifact> {
+    ) -> Result<nadeko_server::attachment::CachedArtifact> {
         let archive_cache = self.zip_cache().await?;
         let canonical_source = tokio::fs::canonicalize(source).await?;
         let canonical_cache = tokio::fs::canonicalize(archive_cache.dir.path()).await?;
@@ -177,7 +486,7 @@ impl AppContext {
 
     /// Drops any cached archive for download `id` when the cache has already
     /// been initialized.
-    pub async fn purge_zip_cache(&self, id: uuid::Uuid) {
+    pub async fn purge_zip_cache(&self, id: Uuid) {
         if let Some(cache) = self.archive_cache.get() {
             cache.cache.purge(id).await;
         }
@@ -194,230 +503,145 @@ impl AppContext {
         }
     }
 
-    /// Loads the config at `path`, bootstrapping defaults when missing.
-    /// Returns `true` on first-run bootstrap.
-    pub async fn init_config(&self, path: String) -> anyhow::Result<bool> {
-        let key = self.master_key_bytes().ok();
-        let (app_config, is_first_run) = config::load_or_bootstrap(path, key.as_ref()).await?;
-        let mut write = self.config.write().await;
-        *write = Some(app_config.clone());
-        self.apply_cached_ttl(&app_config).await;
-        drop(write);
-        Ok(is_first_run)
-    }
-
-    /// Reloads the cached config when the file changed on disk. The caller
-    /// must hold the config write lock so the refreshed snapshot is shared by
-    /// every reader and writer.
-    async fn reload_if_changed(&self, slot: &mut Option<Arc<AppConfig>>) -> Arc<AppConfig> {
-        let current = slot
-            .clone()
-            .unwrap_or_else(|| panic!("No config loaded; call init_config first"));
-        let current_path = current.path.to_string_lossy().into_owned();
-
-        let observed_mtime = config_file_mtime(&current.path).await;
-
-        let need_reload = match observed_mtime {
-            Some(mtime) => mtime != current.mtime,
-            None => {
-                // The rejected file is gone; forget the cached rejection so a
-                // file that reappears is loaded again.
-                if !current.writable && current.mtime != 0 {
-                    let refreshed = readonly_default_config(current_path, 0);
-                    *slot = Some(refreshed.clone());
-                    self.apply_cached_ttl(&refreshed).await;
-                    return refreshed;
-                }
-                false
-            }
-        };
-        if !need_reload {
-            return current;
-        }
-
-        let key = self.master_key_bytes().ok();
-        match config::load_config(current_path.clone(), key.as_ref()).await {
-            Ok(new_config) => {
-                *slot = Some(new_config.clone());
-                self.apply_cached_ttl(&new_config).await;
-                new_config
-            }
-            Err(e) => {
-                logger::error(&format!("Failed to reload config: {}", e));
-                if is_unusable_config(&e) {
-                    let rejected =
-                        readonly_default_config(current_path, observed_mtime.unwrap_or(0));
-                    *slot = Some(rejected.clone());
-                    self.apply_cached_ttl(&rejected).await;
-                    rejected
-                } else {
-                    current
-                }
-            }
-        }
-    }
-
-    /// Current config, reloaded from disk when externally modified.
-    pub async fn cfg(&self) -> Arc<AppConfig> {
-        let current = self
-            .config
-            .read()
-            .await
-            .clone()
-            .unwrap_or_else(|| panic!("No config loaded; call init_config first"));
-
-        // Fast path: keep concurrent reads lock-free while the file is
-        // unchanged; the write-lock path re-checks the mtime.
-        let unchanged = match config_file_mtime(&current.path).await {
-            Some(mtime) => mtime == current.mtime,
-            None => current.writable || current.mtime == 0,
-        };
-        if unchanged {
-            return current;
-        }
-
-        let mut write = self.config.write().await;
-        self.reload_if_changed(&mut write).await
-    }
-
-    /// Refreshes any external config edits before applying `update`, then
-    /// persists it while holding the config write lock, refreshing the
-    /// in-memory copy and applying the saved archive cache TTL before
-    /// releasing the lock.
-    pub async fn update_config<F>(&self, update: F) -> anyhow::Result<SaveOutcome>
-    where
-        F: FnOnce(&mut Value) -> anyhow::Result<()>,
-    {
-        let mut guard = self.config.write().await;
-        if guard.is_none() {
-            anyhow::bail!("Config not initialized");
-        }
-        let current = self.reload_if_changed(&mut guard).await;
-
-        if !current.writable {
-            logger::warn("Config is read-only; skipping save");
-            return Ok(SaveOutcome::SkippedReadOnly);
-        }
-
-        let mut settings = current.value.clone();
-        update(&mut settings)?;
-
-        let key = self.master_key_bytes()?;
-        config::save_config(&current.path, &settings, &key).await?;
-
-        let new_config =
-            config::load_config(current.path.to_string_lossy().into_owned(), Some(&key)).await?;
-        *guard = Some(new_config.clone());
-        self.apply_cached_ttl(&new_config).await;
-        Ok(SaveOutcome::Saved)
-    }
-
     /// Creates the pool, publishes it through [`Self::db`], waits for the
     /// torrent pre-clean, and restores categories/downloads.
     ///
     /// Callers must await this before serving requests, then spawn
-    /// [`DatabaseManager::run_loop`] on the returned manager. This removes any
-    /// window in which [`Self::db`] is missing.
-    pub async fn init_database(
-        self: &Arc<Self>,
-        db_path: PathBuf,
-        db_done_signal: Arc<Notify>,
-    ) -> Result<Arc<DatabaseManager>, sqlx::Error> {
-        let pool = DatabaseManager::init_db(&db_path).await?;
-        let weak_ctx = Arc::downgrade(self);
-        let db = DatabaseManager::new(pool, weak_ctx, self.shutdown_signal.clone(), db_done_signal)
-            .await;
+    /// [`Self::run_database_loop`]. This removes any window in which
+    /// [`Self::db`] is missing.
+    pub async fn init_database(self: &Arc<Self>, db_path: &Path) -> Result<()> {
+        if self.db.get().is_some() {
+            return Err(anyhow::anyhow!("Database already initialized"));
+        }
 
-        *self.db.write().await = Some(db.clone());
+        self.db
+            .get_or_try_init(|| async {
+                let pool = DatabaseManager::init_db(db_path).await?;
+                let weak_ctx = Arc::downgrade(self);
+                let db = DatabaseManager::new(pool, weak_ctx).await;
+                Ok::<_, anyhow::Error>(db)
+            })
+            .await?;
 
         // Wait for the pre-clean so pruned rows aren't restored. Poll (not a
         // one-shot Notify) so an early publish can't be missed.
-        {
-            let dm = self.dm().await;
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let ready = dm.pruned_torrent_hashes.read().await.is_some();
-                if ready || std::time::Instant::now() >= deadline {
-                    if !ready {
-                        logger::warn(
-                            "Timed out waiting for torrent pre-clean; orphaned torrent rows may remain",
-                        );
-                    }
-                    break;
+        let dm = self.dm().await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let ready = dm.pruned_torrent_hashes.read().await.is_some();
+            if ready || std::time::Instant::now() >= deadline {
+                if !ready {
+                    logger::warn(
+                        "Timed out waiting for torrent pre-clean; orphaned torrent rows may remain",
+                    );
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                break;
             }
-            let pruned_count = dm
-                .pruned_torrent_hashes
-                .read()
-                .await
-                .as_ref()
-                .map(|s| s.len())
-                .unwrap_or(0);
-            logger::debug(&format!(
-                "Torrent pre-clean reported {} pruned hash(es)",
-                pruned_count
-            ));
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
+        let db = self.db().await;
         match db.load_categories().await {
             Ok(categories) => {
                 logger::debug(&format!("Loaded {} categories from DB", categories.len()));
-                let dm = self.dm().await;
                 let mut cats = dm.categories.write().await;
                 for (name, info) in categories {
                     cats.entry(name).or_insert(info);
                 }
             }
-            Err(e) => {
-                logger::error(&format!("Failed to load categories from DB: {:?}", e));
-            }
+            Err(e) => logger::error(&format!("Failed to load categories from DB: {:?}", e)),
         }
 
         match db.load_downloads().await {
             Ok(downloads) => {
                 logger::debug(&format!("Loaded {} downloads from DB", downloads.len()));
-                let dm = self.dm().await;
                 dm.load_snapshot(downloads).await;
             }
-            Err(e) => {
-                logger::error(&format!("Failed to load downloads from DB: {:?}", e));
-            }
+            Err(e) => logger::error(&format!("Failed to load downloads from DB: {:?}", e)),
         }
 
-        Ok(db)
+        Ok(())
+    }
+
+    pub async fn run_database_loop(self: Arc<Self>) {
+        let db = self.db().await;
+        db.run_loop().await;
     }
 
     pub async fn shutdown(&self) {
-        self.shutdown_signal.notify_waiters();
-        if let Some(dm) = self.dm.read().await.as_ref() {
+        self.operation_signals.request_shutdown();
+        if self.db.get().is_some() {
+            let flushed = tokio::time::timeout(
+                Duration::from_secs(10),
+                self.operation_signals.database_done.notified(),
+            )
+            .await;
+            if flushed.is_err() {
+                logger::error("Timed out waiting for database to flush before shutdown");
+            }
+        }
+        if let Some(dm) = self.dm.read().await.clone() {
             dm.shutdown().await;
         }
+    }
+}
+
+fn dm_settings(value: &Value) -> DMSettings {
+    let download_dir = value
+        .get("download_folder")
+        .and_then(Value::as_str)
+        .filter(|dir| !dir.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{}/downloads", paths::nadeko_home()));
+
+    DMSettings {
+        speed_limit: value
+            .get("speed_limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        concurrency_limit: value
+            .get("concurrency_limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(3) as u8,
+        download_threads: value
+            .get("download_threads")
+            .and_then(Value::as_u64)
+            .unwrap_or(8) as u8,
+        download_timeout: value
+            .get("download_timeout")
+            .and_then(Value::as_u64)
+            .unwrap_or(30),
+        download_retries: value
+            .get("download_retries")
+            .and_then(Value::as_u64)
+            .unwrap_or(5) as u8,
+        seeding_ratio: value
+            .get("seeding_ratio")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0) as f32,
+        seeding_time: value
+            .get("seeding_time")
+            .and_then(Value::as_u64)
+            .unwrap_or(30),
+        download_dir,
+        stalled_time: value
+            .get("stalled_time")
+            .and_then(Value::as_u64)
+            .unwrap_or(30),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::config as nk_config;
 
     const TEST_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-    fn test_settings() -> DMSettings {
-        DMSettings {
-            speed_limit: 0,
-            download_threads: 1,
-            concurrency_limit: 1,
-            download_timeout: 1,
-            download_retries: 1,
-            seeding_ratio: 0.0,
-            seeding_time: 0,
-            download_dir: ".".to_string(),
-            stalled_time: 1,
-        }
+    fn test_key() -> MasterKey {
+        MasterKey::from_hex(TEST_KEY).expect("valid key")
     }
 
-    fn bump_mtime(path: &std::path::Path) {
+    fn bump_mtime(path: &Path) {
         let current = std::fs::metadata(path)
             .expect("config metadata")
             .modified()
@@ -430,9 +654,20 @@ mod tests {
             .expect("set config mtime");
     }
 
+    async fn context_with_config(path: &Path) -> Arc<AppContext> {
+        config::init_defaults().expect("install schema");
+        let context = AppContext::new(reqwest::Client::new());
+        context.set_master_key(test_key()).expect("set key");
+        context
+            .init_config(path.to_string_lossy().into_owned())
+            .await
+            .expect("init config");
+        context
+    }
+
     #[tokio::test]
     async fn read_only_save_reports_skipped_outcome() {
-        nk_config::init_defaults().expect("install schema");
+        config::init_defaults().expect("install schema");
         let home = tempfile::tempdir().expect("temp home");
         let config_path = home.path().join("config").join("config.toml");
         tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
@@ -442,86 +677,53 @@ mod tests {
             .await
             .expect("write broken config");
 
-        let context = AppContext::new(
-            reqwest::Client::new(),
-            test_settings(),
-            Arc::new(Notify::new()),
-        )
-        .await;
+        let context = AppContext::new(reqwest::Client::new());
         context
             .init_config(config_path.to_string_lossy().into_owned())
             .await
             .expect("init config");
 
-        let current = context.cfg().await.value.clone();
-        assert_eq!(
-            context
-                .update_config(|cfg| {
-                    *cfg = current;
-                    Ok(())
-                })
-                .await
-                .expect("save config"),
-            SaveOutcome::SkippedReadOnly
-        );
+        assert!(!context.cfg().await.writable);
+        context
+            .update_config(&json!({ "server_host": "10.0.0.1" }))
+            .await
+            .expect("save config");
     }
 
     #[tokio::test]
     async fn update_config_preserves_external_edits() {
-        nk_config::init_defaults().expect("install schema");
+        config::init_defaults().expect("install schema");
         let home = tempfile::tempdir().expect("temp home");
         let config_path = home.path().join("config").join("config.toml");
         tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
             .await
             .expect("create config dir");
 
-        let context = AppContext::new(
-            reqwest::Client::new(),
-            test_settings(),
-            Arc::new(Notify::new()),
-        )
-        .await;
-        context
-            .set_master_key(TEST_KEY.to_string())
-            .expect("set key");
+        let context = context_with_config(&config_path).await;
         let key = context.master_key_bytes().expect("key");
-        nk_config::save_config(
-            &config_path,
-            &serde_json::json!({"username": "initial"}),
-            &key,
-        )
-        .await
-        .expect("seed config");
+        config::save_config(&config_path, &json!({"username": "initial"}), &key)
+            .await
+            .expect("seed config");
         context
             .init_config(config_path.to_string_lossy().into_owned())
             .await
-            .expect("init config");
+            .expect("reload config");
 
-        nk_config::save_config(
-            &config_path,
-            &serde_json::json!({"username": "external"}),
-            &key,
-        )
-        .await
-        .expect("external save");
+        config::save_config(&config_path, &json!({"username": "external"}), &key)
+            .await
+            .expect("external save");
         bump_mtime(&config_path);
 
-        assert_eq!(
-            context
-                .update_config(|cfg| {
-                    cfg["server_host"] = serde_json::json!("10.0.0.1");
-                    Ok(())
-                })
-                .await
-                .expect("update config"),
-            SaveOutcome::Saved
-        );
+        context
+            .update_config(&json!({ "server_host": "10.0.0.1" }))
+            .await
+            .expect("update config");
 
         let memory = context.cfg().await;
         assert_eq!(memory.value["username"], "external");
         assert_eq!(memory.value["server_host"], "10.0.0.1");
 
-        let disk = nk_config::load_config(config_path.to_string_lossy().into_owned(), Some(&key))
+        let disk = config::load_config(config_path.to_string_lossy().into_owned(), Some(&key))
             .await
             .expect("load config");
         assert_eq!(disk.value["username"], "external");
@@ -529,61 +731,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_config_reloads_repaired_config() {
-        nk_config::init_defaults().expect("install schema");
+    async fn init_config_hashes_password_and_generates_api_key() {
+        config::init_defaults().expect("install schema");
         let home = tempfile::tempdir().expect("temp home");
         let config_path = home.path().join("config").join("config.toml");
-        tokio::fs::create_dir_all(config_path.parent().expect("config parent"))
-            .await
-            .expect("create config dir");
-        tokio::fs::write(&config_path, "[[[not toml")
-            .await
-            .expect("write broken config");
 
-        let context = AppContext::new(
-            reqwest::Client::new(),
-            test_settings(),
-            Arc::new(Notify::new()),
-        )
-        .await;
-        context
-            .set_master_key(TEST_KEY.to_string())
-            .expect("set key");
-        context
-            .init_config(config_path.to_string_lossy().into_owned())
-            .await
-            .expect("init config");
-        assert_eq!(
-            context
-                .update_config(|_| Ok(()))
-                .await
-                .expect("rejected config"),
-            SaveOutcome::SkippedReadOnly
+        let context = context_with_config(&config_path).await;
+        let cfg = context.cfg().await.value.clone();
+        assert!(security::is_valid_hash(
+            cfg["password"].as_str().expect("password")
+        ));
+        assert!(
+            !config::is_unusable_api_key(cfg["server_api_key"].as_str().expect("api key")),
+            "api key should be generated"
         );
+    }
 
-        let key = context.master_key_bytes().expect("key");
-        nk_config::save_config(
-            &config_path,
-            &serde_json::json!({"username": "repaired"}),
-            &key,
-        )
-        .await
-        .expect("repair config");
-        bump_mtime(&config_path);
+    #[tokio::test]
+    async fn client_config_omits_account_api_keys() {
+        let home = tempfile::tempdir().expect("temp home");
+        let config_path = home.path().join("config").join("config.toml");
+        let context = context_with_config(&config_path).await;
 
-        assert_eq!(
-            context
-                .update_config(|cfg| {
-                    cfg["server_port"] = serde_json::json!(9090);
-                    Ok(())
-                })
-                .await
-                .expect("repaired update"),
-            SaveOutcome::Saved
-        );
+        context
+            .update_config(&json!({
+                "accounts": [{
+                    "host": "127.0.0.1",
+                    "port": 8080,
+                    "username": "alice",
+                    "label": "alice",
+                    "api_key": "account-secret"
+                }]
+            }))
+            .await
+            .expect("update config");
 
-        let memory = context.cfg().await;
-        assert_eq!(memory.value["username"], "repaired");
-        assert_eq!(memory.value["server_port"], 9090);
+        let decrypted = context.cfg().await.value.clone();
+        assert_eq!(decrypted["accounts"][0]["api_key"], "account-secret");
+
+        let client = context.client_config().await;
+        assert!(client["accounts"][0].get("api_key").is_none());
+        assert_eq!(client["accounts"][0]["username"], "alice");
+        assert!(client.get("password").is_none());
+        assert!(client.get("server_api_key").is_none());
     }
 }

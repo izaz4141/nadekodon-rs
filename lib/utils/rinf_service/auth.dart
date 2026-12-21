@@ -1,105 +1,200 @@
-import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 import 'package:nadekodon/src/bindings/bindings.dart';
-import 'package:nadekodon/utils/helper.dart';
-import 'package:nadekodon/utils/io_service.dart';
-import 'package:nadekodon/utils/settings.dart';
 
 import 'signal_helper.dart';
-import 'tagging.dart';
 
-/// Native (rinf FFI) auth operations. Operates on the embedded hub directly,
-/// using the local master key for encryption/decryption.
 mixin AuthRinfApi {
-  Future<String?> hashPassword(String plainText) async {
+  Future<({bool success, String userId, String username})> loginSignal({
+    required String iuser,
+    required String ipass,
+    required String ruser,
+    required String rpass,
+  }) async {
     final id = newSignalId();
-    final signal = await awaitRustPush<HashResponse>(
-      HashResponse.rustSignalStream,
+    final signal = await awaitRustPush<LoginResult>(
+      LoginResult.rustSignalStream,
       matches: (m) => m.id == id,
-      send: () => HashRequest(id: id, plainText: plainText).sendSignalToRust(),
+      send: () => Login(
+        id: id,
+        iuser: iuser,
+        ipass: ipass,
+        ruser: ruser,
+        rpass: rpass,
+      ).sendSignalToRust(),
     );
-    return signal?.hashedText;
-  }
-
-  Future<bool> regenerateApiKey() async {
-    try {
-      final ioService = IOServiceFactory.create();
-      final configDir = await ioService.getConfigDir();
-      final masterKeyPath = '$configDir/${SettingsManager.masterKeyFile}';
-      final masterKeyExists = await ioService.fileExists(masterKeyPath);
-      String? existingMasterKey;
-      if (masterKeyExists) {
-        final encoded = await ioService.readFile(masterKeyPath);
-        existingMasterKey = await d0(encoded);
-      }
-
-      final id = newSignalId();
-      final signal = await awaitRustPush<NewApiKeyResponse>(
-        NewApiKeyResponse.rustSignalStream,
-        matches: (m) => m.id == id,
-        send: () => NewApiKeyRequest(
-          id: id,
-          masterKey: existingMasterKey,
-          configPath: SettingsManager.configPath,
-        ).sendSignalToRust(),
-      );
-      // Empty fields mean Rust failed to persist; keep the old key.
-      if (signal == null || signal.decryptedApiKey.isEmpty) return false;
-
-      final encodedKey = await x0(signal.masterKey);
-      await ioService.writeFile(masterKeyPath, encodedKey);
-      await ioService.setPermissions(masterKeyPath, '0600');
-      SettingsManager.serverApiKey.value = signal.decryptedApiKey;
-      SettingsManager.encryptedServerApiKey.value = signal.encryptedApiKey;
-      // Rust persists the key in the config document.
-      return true;
-    } catch (e) {
-      log("Regenerate API key error: $e", level: LogLevel.error);
-      return false;
+    if (signal == null) {
+      return (success: false, userId: '', username: '');
     }
+    return (
+      success: signal.success,
+      userId: signal.userId,
+      username: signal.username,
+    );
   }
 
-  Future<String?> encrypt(String plainText) async {
-    final masterKey = await getMasterKey();
-    return rinfEncryptKey(plainText, masterKey);
+  Future<
+    ({
+      bool success,
+      bool unauthorized,
+      String accessToken,
+      String csrfToken,
+      int expiresIn,
+      String refreshToken,
+      int refreshExpiresIn,
+      String username,
+      String label,
+      String? error,
+    })
+  >
+  signInStoredAccountSignal({
+    required String host,
+    required int port,
+    required String username,
+  }) async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<SignInStoredAccountResult>(
+      SignInStoredAccountResult.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => SignInStoredAccount(
+        id: id,
+        host: host,
+        port: port,
+        username: username,
+      ).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (
+        success: false,
+        unauthorized: false,
+        accessToken: '',
+        csrfToken: '',
+        expiresIn: 0,
+        refreshToken: '',
+        refreshExpiresIn: 0,
+        username: username,
+        label: '',
+        error: 'hub did not respond',
+      );
+    }
+    return (
+      success: signal.success,
+      unauthorized: signal.unauthorized,
+      accessToken: signal.accessToken,
+      csrfToken: signal.csrfToken,
+      expiresIn: signal.expiresIn.toInt(),
+      refreshToken: signal.refreshToken,
+      refreshExpiresIn: signal.refreshExpiresIn.toInt(),
+      username: signal.username,
+      label: signal.label,
+      error: signal.error,
+    );
   }
 
-  Future<String?> decrypt(String encryptedText) async {
-    final masterKey = await getMasterKey();
-    return rinfDecryptKey(encryptedText, masterKey);
+  Future<({bool success, String? error})> testLoginSignal({
+    required String host,
+    required int port,
+    required String username,
+    required String password,
+  }) async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<TestLoginResponse>(
+      TestLoginResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => TestLoginRequest(
+        id: id,
+        host: host,
+        port: port,
+        username: username,
+        password: password,
+      ).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, error: 'hub did not respond');
+    }
+    return (success: signal.success, error: signal.error);
   }
-}
 
-/// Encrypts [plainKey] with [masterKey] through the native hub. Used by
-/// `SettingsManager`/`Account` which manage their own master key.
-Future<String?> rinfEncryptKey(String plainKey, String? masterKey) async {
-  if (masterKey == null) return null;
-  final id = newSignalId();
-  final signal = await awaitRustPush<EncryptResponse>(
-    EncryptResponse.rustSignalStream,
-    matches: (m) => m.id == id,
-    send: () => EncryptRequest(
-      id: id,
-      plainKey: plainKey,
-      masterKey: masterKey,
-    ).sendSignalToRust(),
-  );
-  final encrypted = signal?.encryptedKey;
-  return (encrypted != null && encrypted.isNotEmpty) ? encrypted : null;
-}
+  Future<({bool success, String? error})> addAccountSignal({
+    required String host,
+    required int port,
+    required String username,
+    required String password,
+    required String label,
+  }) async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<AddAccountResponse>(
+      AddAccountResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => AddAccountRequest(
+        id: id,
+        host: host,
+        port: port,
+        username: username,
+        password: password,
+        label: label,
+      ).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, error: 'hub did not respond');
+    }
+    return (success: signal.success, error: signal.error);
+  }
 
-/// Decrypts [encryptedKey] with [masterKey] through the native hub.
-Future<String?> rinfDecryptKey(String encryptedKey, String? masterKey) async {
-  if (masterKey == null) return null;
-  final id = newSignalId();
-  final signal = await awaitRustPush<DecryptResponse>(
-    DecryptResponse.rustSignalStream,
-    matches: (m) => m.id == id,
-    send: () => DecryptRequest(
-      id: id,
-      encryptedKey: encryptedKey,
-      masterKey: masterKey,
-    ).sendSignalToRust(),
-  );
-  final decrypted = signal?.decryptedKey;
-  return (decrypted != null && decrypted.isNotEmpty) ? decrypted : null;
+  Future<({bool success, String? error})> removeAccountSignal({
+    required String host,
+    required int port,
+    required String username,
+  }) async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<RemoveAccountResponse>(
+      RemoveAccountResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => RemoveAccountRequest(
+        id: id,
+        host: host,
+        port: port,
+        username: username,
+      ).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, error: 'hub did not respond');
+    }
+    return (success: signal.success, error: signal.error);
+  }
+
+  Future<({bool success, String? error})> updateCredentialsSignal({
+    required String currentPassword,
+    String? newUsername,
+    String? newPassword,
+    int? serverPort,
+  }) async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<UpdateCredentialsResponse>(
+      UpdateCredentialsResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => UpdateCredentialsRequest(
+        id: id,
+        currentPassword: currentPassword,
+        newUsername: newUsername,
+        newPassword: newPassword,
+        serverPort: serverPort,
+      ).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, error: 'hub did not respond');
+    }
+    return (success: signal.success, error: signal.error);
+  }
+
+  Future<({bool success, String? error})> regenerateApiKeySignal() async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<RegenerateApiKeyResponse>(
+      RegenerateApiKeyResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => RegenerateApiKeyRequest(id: id).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, error: 'hub did not respond');
+    }
+    return (success: signal.success, error: signal.error);
+  }
 }

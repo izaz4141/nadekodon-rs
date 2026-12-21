@@ -11,7 +11,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -79,8 +79,6 @@ fn now_ms() -> u64 {
 pub struct DatabaseManager {
     pool: Pool<Sqlite>,
     context: Weak<AppContext>,
-    shutdown_signal: Arc<Notify>,
-    db_done_signal: Arc<Notify>,
     write_gate: Mutex<()>,
     last_saved: RwLock<HashMap<Uuid, ProgressCheckpoint>>,
     outbox: Mutex<Outbox>,
@@ -99,17 +97,10 @@ impl std::fmt::Debug for DatabaseManager {
 }
 
 impl DatabaseManager {
-    pub async fn new(
-        pool: Pool<Sqlite>,
-        context: Weak<AppContext>,
-        shutdown_signal: Arc<Notify>,
-        db_done_signal: Arc<Notify>,
-    ) -> Arc<Self> {
+    pub async fn new(pool: Pool<Sqlite>, context: Weak<AppContext>) -> Arc<Self> {
         Arc::new(Self {
             pool,
             context,
-            shutdown_signal,
-            db_done_signal,
             write_gate: Mutex::new(()),
             last_saved: RwLock::new(HashMap::new()),
             outbox: Mutex::new(Outbox::default()),
@@ -120,6 +111,12 @@ impl DatabaseManager {
 
     /// Timer-only task: never owns the pool and never blocks an action.
     pub async fn run_loop(self: Arc<Self>) {
+        let Some(context) = self.context.upgrade() else {
+            return;
+        };
+        let signals = context.operation_signals.clone();
+        drop(context);
+
         loop {
             tokio::select! {
                 _ = sleep(Duration::from_secs(5)) => {
@@ -129,11 +126,11 @@ impl DatabaseManager {
                         self.save_categories().await;
                     }
                 }
-                _ = self.shutdown_signal.notified() => {
+                _ = signals.wait_for_shutdown() => {
                     self.save_active_progress().await;
                     self.save_categories().await;
                     self.retry_outbox().await;
-                    self.db_done_signal.notify_waiters();
+                    signals.database_done.notify_one();
                     break;
                 }
             }
@@ -882,13 +879,7 @@ mod tests {
         let pool = DatabaseManager::init_db(&dir.path().join("test.db"))
             .await
             .expect("init db");
-        let manager = DatabaseManager::new(
-            pool,
-            std::sync::Weak::new(),
-            Arc::new(Notify::new()),
-            Arc::new(Notify::new()),
-        )
-        .await;
+        let manager = DatabaseManager::new(pool, std::sync::Weak::new()).await;
         (dir, manager)
     }
 

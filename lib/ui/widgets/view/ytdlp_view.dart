@@ -1,10 +1,8 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme, LogLevel, log;
 
 import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
-import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/ui/widgets/components/dir_choose.dart';
 
 class YtdlpView extends StatefulWidget {
@@ -83,9 +81,6 @@ class _YtdlpView extends State<YtdlpView> {
     Widget buildThumbnail() => Image.network(
       BridgeService.wrapImageUrl(item.thumbnail!),
       fit: BoxFit.contain,
-      headers: kIsWeb
-          ? {'X-API-Key': SettingsManager.serverApiKey.value}
-          : null,
       errorBuilder: (context, error, stackTrace) {
         log("Error fetching image $error", level: LogLevel.error);
         return Container(

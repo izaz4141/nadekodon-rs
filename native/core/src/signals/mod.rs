@@ -2,26 +2,6 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct UpdateSettingsRequest {
-    pub id: String,
-    pub download_dir: Option<String>,
-    pub speed_limit: Option<u64>,
-    pub download_threads: Option<u8>,
-    pub concurrency_limit: Option<u8>,
-    pub download_timeout: Option<u64>,
-    pub download_retries: Option<u8>,
-    pub seeding_ratio: Option<f32>,
-    pub seeding_time: Option<u64>,
-    pub stalled_time: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct UpdateSettingsResponse {
-    pub id: String,
-    pub success: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct QueryUrlRequest {
     pub id: String,
     pub url: String,
@@ -233,36 +213,6 @@ pub struct DeleteDownloadResponse {
     pub success: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct LogSignal {
-    pub level: String,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct InitTorrentPersistenceRequest {
-    pub id: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct InitTorrentPersistenceResponse {
-    pub id: String,
-    pub success: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct InitDatabaseRequest {
-    pub id: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct InitDatabaseResponse {
-    pub id: String,
-    pub success: bool,
-}
-
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct UpdateDownloadUrlRequest {
     pub id: String,
@@ -275,7 +225,7 @@ pub struct UpdateDownloadUrlResponse {
     pub success: bool,
 }
 
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct AddDownloadRequest {
     pub id: String,
     pub url: String,
@@ -285,93 +235,10 @@ pub struct AddDownloadRequest {
     pub referer: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AddDownloadResponse {
     pub id: String,
     pub success: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct StartServerRequest {
-    pub id: String,
-    pub port: u16,
-    pub api_key: String,
-    pub username: String,
-    pub password: String,
-    pub master_key: String,
-    pub config_path: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct StartServerResponse {
-    pub id: String,
-    pub success: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct NewApiKeyRequest {
-    pub id: String,
-    pub master_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct NewApiKeyResponse {
-    pub id: String,
-    pub encrypted_api_key: String,
-    pub decrypted_api_key: String,
-    pub master_key: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct DecryptRequest {
-    pub id: String,
-    pub encrypted_key: String,
-    pub master_key: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct DecryptResponse {
-    pub id: String,
-    pub decrypted_key: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct EncryptRequest {
-    pub id: String,
-    pub plain_key: String,
-    pub master_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct EncryptResponse {
-    pub id: String,
-    pub encrypted_key: String,
-    pub master_key: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct RequestFfmpeg {
-    pub id: String,
-    pub args: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct FfmpegResult {
-    pub id: String,
-    pub success: bool,
-    pub log: String,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct HashRequest {
-    pub id: String,
-    pub plain_text: String,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct HashResponse {
-    pub id: String,
-    pub hashed_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -405,23 +272,6 @@ pub struct CategoryDisplay {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AuthResponse {
-    pub api_key: String,
-    pub access_token: String,
-    pub csrf_token: String,
-    pub expires_in: u64,
-    pub refresh_token: String,
-    pub refresh_expires_in: u64,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-pub struct ChangeCredentialsRequest {
-    pub new_username: Option<String>,
-    pub new_password: Option<String>,
-    pub server_port: Option<u16>,
-}
-
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct ChangeCredentialsResponse {
     pub access_token: String,
     pub csrf_token: String,
     pub expires_in: u64,

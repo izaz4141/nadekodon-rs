@@ -1,8 +1,15 @@
-// pub mod main;
-
 extern crate nadekodon_core as core;
-use crate::signals;
+use crate::signals::download::{
+    AddDownloadRequest, CancelDownloadRequest, CancelDownloadResponse, CategoryDisplay,
+    DeleteDownloadRequest, DeleteDownloadResponse, DoDownloadRequest, DoDownloadResponse,
+    DownloadGlance, FfmpegResult, GetCategoriesRequest, GetCategoriesResponse,
+    GetDownloadDetailsRequest, GetDownloadDetailsResponse, GetDownloadListRequest,
+    GetDownloadListResponse, PauseDownloadRequest, PauseDownloadResponse, QueryUrlRequest,
+    QueryUrlResponse, ResumeDownloadRequest, ResumeDownloadResponse, UpdateCategoriesRequest,
+    UpdateCategoriesResponse, UpdateDownloadUrlRequest, UpdateDownloadUrlResponse,
+};
 use crate::utils::logger;
+use core::app_context::AppContext;
 use core::downloader;
 use core::signals as csignals;
 use core::utils::types::WorkerEvent;
@@ -10,19 +17,29 @@ use core::utils::types::WorkerEvent;
 use reqwest::Client;
 use rinf::{DartSignal, RustSignal};
 use std::collections::HashMap;
-use std::{
-    sync::Arc,
-    // time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 static FFMPEG_WAITERS: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<String, oneshot::Sender<signals::FfmpegResult>>>,
+    std::sync::Mutex<HashMap<String, oneshot::Sender<FfmpegResult>>>,
 > = std::sync::OnceLock::new();
+static EVENT_LISTENER_STARTED: AtomicBool = AtomicBool::new(false);
+
+async fn manager(context: &Arc<AppContext>) -> Arc<downloader::DownloadManager> {
+    let manager = context.dm().await;
+    if !EVENT_LISTENER_STARTED.swap(true, Ordering::SeqCst) {
+        let listener_manager = manager.clone();
+        tokio::spawn(async move {
+            listen_worker_events(listener_manager).await;
+        });
+    }
+    manager
+}
 
 pub async fn handle_ffmpeg_results() {
-    let receiver = signals::FfmpegResult::get_dart_signal_receiver();
+    let receiver = FfmpegResult::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let result = signal_pack.message;
         let waiters_lock = FFMPEG_WAITERS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
@@ -141,8 +158,23 @@ pub async fn handle_ffmpeg_results() {
 //     }
 // }
 
+pub async fn handle_add_download_requests(context: Arc<AppContext>) {
+    let mut receiver = context.subscribe_add_download();
+    while let Ok(request) = receiver.recv().await {
+        AddDownloadRequest {
+            id: request.id,
+            url: request.url,
+            filename: request.filename,
+            user_agent: request.user_agent,
+            cookie: request.cookie,
+            referer: request.referer,
+        }
+        .send_signal_to_dart();
+    }
+}
+
 pub async fn query_url_info(client: Client) {
-    let receiver = signals::QueryUrlRequest::get_dart_signal_receiver();
+    let receiver = QueryUrlRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
         let core_query = csignals::QueryUrlRequest {
@@ -156,7 +188,7 @@ pub async fn query_url_info(client: Client) {
             if u.error {
                 logger::error(&u.name);
             }
-            signals::QueryUrlResponse {
+            QueryUrlResponse {
                 id: data.id,
                 name: u.name,
                 url: u.url,
@@ -171,10 +203,11 @@ pub async fn query_url_info(client: Client) {
     }
 }
 
-pub async fn spawn_download_worker(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::DoDownloadRequest::get_dart_signal_receiver();
+pub async fn spawn_download_worker(context: Arc<AppContext>) {
+    let receiver = DoDownloadRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let drequest = signal_pack.message;
+        let manager = manager(&context).await;
         let video_format: Option<csignals::YtdlFormat> =
             drequest.video_format.map(|vf| csignals::YtdlFormat {
                 format_id: vf.format_id,
@@ -210,7 +243,7 @@ pub async fn spawn_download_worker(manager: Arc<downloader::DownloadManager>) {
         match downloader::spawn_download_worker_internal(&manager, coredrequest).await {
             Ok(ids) => {
                 logger::debug(&format!("Spawned worker for {:?}", &drequest.url));
-                signals::DoDownloadResponse {
+                DoDownloadResponse {
                     id: drequest.id,
                     success: true,
                     download_ids: ids.into_iter().map(|id| id.to_string()).collect(),
@@ -222,7 +255,7 @@ pub async fn spawn_download_worker(manager: Arc<downloader::DownloadManager>) {
                     "Failed to spawn worker for {:?}: {:?}",
                     &drequest.url, e
                 ));
-                signals::DoDownloadResponse {
+                DoDownloadResponse {
                     id: drequest.id,
                     success: false,
                     download_ids: vec![],
@@ -233,8 +266,8 @@ pub async fn spawn_download_worker(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn pause_download(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::PauseDownloadRequest::get_dart_signal_receiver();
+pub async fn pause_download(context: Arc<AppContext>) {
+    let receiver = PauseDownloadRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
 
@@ -246,13 +279,13 @@ pub async fn pause_download(manager: Arc<downloader::DownloadManager>) {
             }
         };
 
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         let result = manager.pause(id).await;
         match &result {
             Ok(_) => logger::debug(&format!("Paused worker with id {}", id)),
             Err(e) => logger::error(&format!("Failed to pause worker for {:?}", e)),
         }
-        signals::PauseDownloadResponse {
+        PauseDownloadResponse {
             id: data.id,
             success: result.is_ok(),
         }
@@ -260,8 +293,8 @@ pub async fn pause_download(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn resume_download(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::ResumeDownloadRequest::get_dart_signal_receiver();
+pub async fn resume_download(context: Arc<AppContext>) {
+    let receiver = ResumeDownloadRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
 
@@ -273,13 +306,13 @@ pub async fn resume_download(manager: Arc<downloader::DownloadManager>) {
             }
         };
 
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         let result = manager.resume(id).await;
         match &result {
             Ok(_) => logger::debug(&format!("Resumed worker with id {}", id)),
             Err(e) => logger::error(&format!("Failed to resume worker for {:?}", e)),
         }
-        signals::ResumeDownloadResponse {
+        ResumeDownloadResponse {
             id: data.id,
             success: result.is_ok(),
         }
@@ -287,8 +320,8 @@ pub async fn resume_download(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn cancel_download(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::CancelDownloadRequest::get_dart_signal_receiver();
+pub async fn cancel_download(context: Arc<AppContext>) {
+    let receiver = CancelDownloadRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
 
@@ -300,13 +333,13 @@ pub async fn cancel_download(manager: Arc<downloader::DownloadManager>) {
             }
         };
 
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         let result = manager.cancel(id).await;
         match &result {
             Ok(_) => logger::debug(&format!("Canceled worker with id {}", id)),
             Err(e) => logger::error(&format!("Failed to cancel worker for {:?}", e)),
         }
-        signals::CancelDownloadResponse {
+        CancelDownloadResponse {
             id: data.id,
             success: result.is_ok(),
         }
@@ -314,8 +347,8 @@ pub async fn cancel_download(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn delete_download(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::DeleteDownloadRequest::get_dart_signal_receiver();
+pub async fn delete_download(context: Arc<AppContext>) {
+    let receiver = DeleteDownloadRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
 
@@ -327,10 +360,10 @@ pub async fn delete_download(manager: Arc<downloader::DownloadManager>) {
             }
         };
 
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         let result = manager.delete_worker(id, data.delete_file).await;
         logger::debug(&format!("Deleted worker with id {}", id));
-        signals::DeleteDownloadResponse {
+        DeleteDownloadResponse {
             id: data.id,
             success: result.is_ok(),
         }
@@ -338,8 +371,8 @@ pub async fn delete_download(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn handle_update_download_url(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::UpdateDownloadUrlRequest::get_dart_signal_receiver();
+pub async fn handle_update_download_url(context: Arc<AppContext>) {
+    let receiver = UpdateDownloadUrlRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
 
@@ -351,13 +384,13 @@ pub async fn handle_update_download_url(manager: Arc<downloader::DownloadManager
             }
         };
 
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         let result = manager.update_download_url(id, data.new_url.clone()).await;
         match &result {
             Ok(_) => logger::debug(&format!("Updated URL for worker {}", id)),
             Err(e) => logger::error(&format!("Failed to update URL for worker {}: {:?}", id, e)),
         }
-        signals::UpdateDownloadUrlResponse {
+        UpdateDownloadUrlResponse {
             id: data.id,
             success: result.is_ok(),
         }
@@ -365,24 +398,24 @@ pub async fn handle_update_download_url(manager: Arc<downloader::DownloadManager
     }
 }
 
-pub async fn get_download_details(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::GetDownloadDetailsRequest::get_dart_signal_receiver();
+pub async fn get_download_details(context: Arc<AppContext>) {
+    let receiver = GetDownloadDetailsRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         if let Ok(Some(details)) =
             downloader::get_download_details_internal(&manager, &data.id).await
         {
-            let part_info: Vec<signals::PartInfo> = details
+            let part_info: Vec<crate::signals::download::PartInfo> = details
                 .part_info
                 .into_iter()
-                .map(|p| signals::PartInfo {
+                .map(|p| crate::signals::download::PartInfo {
                     start: p.start,
                     end: p.end,
                     current: p.current,
                 })
                 .collect();
-            signals::GetDownloadDetailsResponse {
+            GetDownloadDetailsResponse {
                 id: details.id,
                 name: details.name,
                 url: details.url,
@@ -404,8 +437,8 @@ pub async fn get_download_details(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn get_download_list(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::GetDownloadListRequest::get_dart_signal_receiver();
+pub async fn get_download_list(context: Arc<AppContext>) {
+    let receiver = GetDownloadListRequest::get_dart_signal_receiver();
     while let Some(dart_signal) = receiver.recv().await {
         let query = dart_signal.message;
         let cquery = csignals::GetDownloadListRequest {
@@ -420,13 +453,13 @@ pub async fn get_download_list(manager: Arc<downloader::DownloadManager>) {
             ascending: query.ascending,
             categories: query.categories,
         };
-        let manager = Arc::clone(&manager);
+        let manager = manager(&context).await;
         match downloader::get_download_list_internal(&manager, cquery).await {
             Ok(list) => {
-                let dl: Vec<signals::DownloadGlance> = list
+                let dl: Vec<DownloadGlance> = list
                     .list
                     .into_iter()
-                    .map(|p| signals::DownloadGlance {
+                    .map(|p| DownloadGlance {
                         id: p.id,
                         download_type: p.download_type,
                         name: p.name,
@@ -440,7 +473,7 @@ pub async fn get_download_list(manager: Arc<downloader::DownloadManager>) {
                         referer: p.referer,
                     })
                     .collect();
-                signals::GetDownloadListResponse {
+                GetDownloadListResponse {
                     id: query.id,
                     list: dl,
                     total_count: list.total_count,
@@ -454,20 +487,7 @@ pub async fn get_download_list(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn handle_init_torrent_persistence(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::InitTorrentPersistenceRequest::get_dart_signal_receiver();
-    while let Some(signal) = receiver.recv().await {
-        let persistence_path = std::path::PathBuf::from(signal.message.path.clone());
-        manager.init_torrent_session(persistence_path).await;
-        signals::InitTorrentPersistenceResponse {
-            id: signal.message.id,
-            success: true,
-        }
-        .send_signal_to_dart();
-    }
-}
-
-pub async fn listen_worker_events(manager: Arc<downloader::DownloadManager>) {
+async fn listen_worker_events(manager: Arc<downloader::DownloadManager>) {
     let mut rx = manager.subscribe();
     while let Ok(event) = rx.recv().await {
         match &event {
@@ -487,19 +507,20 @@ pub async fn listen_worker_events(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn get_categories(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::GetCategoriesRequest::get_dart_signal_receiver();
+pub async fn get_categories(context: Arc<AppContext>) {
+    let receiver = GetCategoriesRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let id = signal_pack.message.id;
+        let manager = manager(&context).await;
         let categories = manager.list_categories().await;
-        let category_list: Vec<signals::CategoryDisplay> = categories
+        let category_list: Vec<CategoryDisplay> = categories
             .into_iter()
-            .map(|c| signals::CategoryDisplay {
+            .map(|c| CategoryDisplay {
                 name: c.name,
                 save_path: c.save_path.map(|p| p.to_string_lossy().to_string()),
             })
             .collect();
-        signals::GetCategoriesResponse {
+        GetCategoriesResponse {
             id,
             categories: category_list,
         }
@@ -507,10 +528,11 @@ pub async fn get_categories(manager: Arc<downloader::DownloadManager>) {
     }
 }
 
-pub async fn update_categories(manager: Arc<downloader::DownloadManager>) {
-    let receiver = signals::UpdateCategoriesRequest::get_dart_signal_receiver();
+pub async fn update_categories(context: Arc<AppContext>) {
+    let receiver = UpdateCategoriesRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let data = signal_pack.message;
+        let manager = manager(&context).await;
         let category_infos: Vec<core::utils::types::CategoryInfo> = data
             .categories
             .into_iter()
@@ -523,7 +545,7 @@ pub async fn update_categories(manager: Arc<downloader::DownloadManager>) {
         if let Err(e) = &result {
             logger::error(&format!("Failed to update categories: {:?}", e));
         }
-        signals::UpdateCategoriesResponse {
+        UpdateCategoriesResponse {
             id: data.id,
             success: result.is_ok(),
         }

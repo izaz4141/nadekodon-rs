@@ -7,7 +7,6 @@ import 'package:nadeko_ui/nadeko_ui.dart'
         SectionHeader,
         SnackType,
         SpinBox;
-import 'package:flutter/services.dart';
 
 import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/ui/widgets/dialog/verify_password_dialog.dart';
@@ -31,7 +30,6 @@ class _SettingsSecState extends State<SettingsSec> {
   final _localUsername = ValueNotifier<String>(SettingsManager.username.value);
   final _localPassword = ValueNotifier<String>('');
 
-  /// Plaintext password captured at unlock; the stored value is only a hash.
   String _currentPassword = '';
 
   Future<void> _handleLockToggle() async {
@@ -62,32 +60,34 @@ class _SettingsSecState extends State<SettingsSec> {
     setState(() {
       _isSaving = true;
     });
-    // change-credentials updates the running server immediately.
-    bool success = await BridgeService.changeCredentials(
+
+    final oldPort = SettingsManager.serverPort.value;
+    final newPassword = _localPassword.value;
+    final result = await BridgeService.updateCredentials(
       currentPassword: _currentPassword,
       newUsername: _localUsername.value,
-      newPassword: _localPassword.value.isEmpty ? null : _localPassword.value,
+      newPassword: newPassword.isEmpty ? null : newPassword,
       serverPort: _localServerPort.value,
     );
 
-    await SettingsManager.saveChanged(
-      'require_login',
-      _localRequireLogin.value,
-    );
+    if (!mounted) return;
 
-    setState(() {
-      _isSaving = false;
-    });
+    if (result.success) {
+      SettingsManager.requireLogin.value = _localRequireLogin.value;
+      SettingsManager.saveChanged('require_login', _localRequireLogin.value);
+      await SettingsManager.reloadConfig();
+      if (!mounted) return;
 
-    if (success) {
       setState(() {
         _isLocked = true;
+        _isSaving = false;
+        _localPassword.value = '';
       });
+      _currentPassword = '';
 
-      SettingsManager.requireLogin.value = _localRequireLogin.value;
-      SettingsManager.serverPort.value = _localServerPort.value;
-      SettingsManager.username.value = _localUsername.value;
-      await SettingsManager.reloadConfig();
+      if (oldPort != _localServerPort.value) {
+        await SettingsManager.restartServer();
+      }
 
       if (!mounted) return;
       AppSnackBar.show(
@@ -96,13 +96,31 @@ class _SettingsSecState extends State<SettingsSec> {
         type: SnackType.success,
       );
     } else {
-      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+      });
       AppSnackBar.show(
         context,
-        "Failed to save settings",
+        result.error ?? "Failed to save settings",
         type: SnackType.error,
       );
     }
+  }
+
+  Future<void> _regenerateApiKey() async {
+    setState(() {
+      _isSaving = true;
+    });
+    final success = await BridgeService.regenerateApiKey();
+    if (!mounted) return;
+    setState(() {
+      _isSaving = false;
+    });
+    AppSnackBar.show(
+      context,
+      success ? "API Key regenerated" : "Failed to regenerate API Key",
+      type: success ? SnackType.success : SnackType.error,
+    );
   }
 
   @override
@@ -221,44 +239,15 @@ class _SettingsSecState extends State<SettingsSec> {
   ) {
     return ListTile(
       title: Text("API Key", style: textTheme.bodyMedium),
-      subtitle: ValueListenableBuilder<String>(
-        valueListenable: SettingsManager.serverApiKey,
-        builder: (context, key, _) {
-          return SelectableText(
-            key,
-            style: textTheme.bodySmall?.copyWith(
-              color: colors.onSurfaceVariant,
-              fontFamily: 'monospace',
-            ),
-          );
-        },
+      subtitle: Text(
+        "Stored and managed by the server",
+        style: textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton(
-            icon: const Icon(Icons.copy),
-            iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
-            tooltip: "Copy API Key",
-            onPressed: () {
-              Clipboard.setData(
-                ClipboardData(text: SettingsManager.serverApiKey.value),
-              );
-              AppSnackBar.show(context, "API Key copied to clipboard");
-            },
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
-            tooltip: "Regenerate API Key",
-            onPressed: isEnabled
-                ? () {
-                    SettingsManager.regenerateApiKey();
-                    AppSnackBar.show(context, "API Key regenerated");
-                  }
-                : null,
-          ),
-        ],
+      trailing: IconButton(
+        icon: const Icon(Icons.refresh),
+        iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
+        tooltip: "Regenerate API Key",
+        onPressed: isEnabled && !_isSaving ? _regenerateApiKey : null,
       ),
     );
   }

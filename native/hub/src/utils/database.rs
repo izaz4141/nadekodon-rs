@@ -1,46 +1,46 @@
-use crate::signals::{InitDatabaseRequest, InitDatabaseResponse};
-use crate::utils::{logger, tagging::handle_tagging};
+use crate::signals::server::{InitDatabase, InitDatabaseResponse};
+use crate::utils::logger;
 
-extern crate nadekodon_core as core;
-use core::app_context::AppContext;
+use nadekodon_core::app_context::AppContext;
+use nadekodon_core::utils::paths;
 use rinf::{DartSignal, RustSignal};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::{spawn, sync::Notify};
+use tokio::spawn;
 
-pub async fn start_database_manager(context: Arc<AppContext>, db_done_signal: Arc<Notify>) {
-    spawn(handle_tagging());
-    let receiver = InitDatabaseRequest::get_dart_signal_receiver();
+pub async fn init_database_handler(context: Arc<AppContext>) {
+    let receiver = InitDatabase::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
-        let message = signal_pack.message;
-        let path = message.path;
-        let db_path = PathBuf::from(path);
-        if let Some(parent) = db_path.parent() {
-            unsafe {
-                std::env::set_var("NADEKO_HOME", parent);
-            }
-        }
+        let id = signal_pack.message.id;
+        let db_path = std::env::var("NADEKO_DATABASE_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(format!("{}/config/nadekodon.db", paths::nadeko_home()))
+            });
 
-        // Initialize before reporting success so Dart cannot act while the
-        // database is missing.
-        let success = match context.init_database(db_path, db_done_signal.clone()).await {
-            Ok(db) => {
-                spawn(async move {
-                    db.run_loop().await;
-                });
-                logger::debug("Database manager started");
-                true
+        let context_clone = context.clone();
+        match context_clone.init_database(&db_path).await {
+            Ok(()) => {
+                InitDatabaseResponse {
+                    id,
+                    success: true,
+                    error: None,
+                }
+                .send_signal_to_dart();
+
+                spawn(async move { context_clone.run_database_loop().await });
             }
             Err(e) => {
                 logger::error(&format!("Failed to start database manager: {:?}", e));
-                false
+                InitDatabaseResponse {
+                    id,
+                    success: false,
+                    error: Some(e.to_string()),
+                }
+                .send_signal_to_dart();
             }
-        };
-
-        InitDatabaseResponse {
-            id: message.id,
-            success,
         }
-        .send_signal_to_dart();
     }
 }

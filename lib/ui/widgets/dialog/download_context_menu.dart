@@ -8,7 +8,6 @@ import 'package:share_plus/share_plus.dart';
 import 'package:nadekodon/utils/platform_service.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 import 'package:nadekodon/utils/helper.dart';
-import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/ui/widgets/dialog/delete_download.dart';
 import 'package:nadekodon/ui/widgets/dialog/download_details_dialog.dart';
 import 'package:nadekodon/ui/widgets/dialog/update_url_dialog.dart';
@@ -193,11 +192,10 @@ Future<void> showDownloadContextMenu(
       if (kIsWeb) {
         await launchUrl(Uri.parse(url));
       } else {
-        final apiKey = SettingsManager.serverApiKey.value;
         await showAddDownloadDialog(
           context,
           initialUrl: url,
-          cookie: 'nadeko_api_key=$apiKey',
+          cookie: BridgeService.sessionCookieHeader,
           forceLocal: true,
         );
       }

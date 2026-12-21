@@ -13,6 +13,7 @@ import 'package:nadekodon/utils/rinf_service/rinf_service.dart'
         YtdlFormat,
         CategoryDisplay;
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart' as rinf_impl;
+import 'package:nadekodon/utils/settings.dart';
 import 'package:nadekodon/utils/system_service.dart';
 
 export 'package:nadekodon/utils/rinf_service/rinf_service.dart'
@@ -28,14 +29,6 @@ export 'package:nadekodon/utils/rinf_service/rinf_service.dart'
         YtdlFormat,
         CategoryDisplay;
 
-/// Bridge facade between the HTTP (`api_service`) and native rinf
-/// (`rinf_service`) implementations of [`ApiServiceContract`].
-///
-/// Keeps the legacy static surface so the existing call sites work unchanged.
-/// The active implementation is selected lazily based on the platform/mode:
-/// web and remote hosts use [`HttpApiService`], native local builds use
-/// [`RinfApiService`]. `restartPolling()` re-evaluates the choice, so switching
-/// accounts (local <-> remote) changes implementation on the next call.
 class BridgeService {
   static final ValueNotifier<bool> isOnline = http_impl.HttpTransport.isOnline;
   static final ValueNotifier<String?> serverVersion =
@@ -56,7 +49,6 @@ class BridgeService {
     return _impl!;
   }
 
-  /// Always the local rinf implementation, regardless of the active host.
   static ApiServiceContract get localImpl =>
       _localImpl ??= rinf_impl.RinfApiService();
 
@@ -64,9 +56,6 @@ class BridgeService {
 
   static void dispose() => impl.dispose();
 
-  // Native runtime / obfuscation. Routed through the local rinf implementation
-  // so the local daemon/runtime is always driven; native call sites guard on
-  // `!kIsWeb`.
   static Future<void> initNativeRuntime() => localImpl.initNativeRuntime();
 
   static void shutdownNative() => localImpl.shutdownNative();
@@ -74,44 +63,44 @@ class BridgeService {
   static Stream<({String level, String message})> get rustLogMessages =>
       localImpl.rustLogMessages;
 
-  static Future<void> updateSettings({
-    String? downloadDir,
-    int? speedLimit,
-    int? downloadThreads,
-    int? concurrencyLimit,
-    int? downloadTimeout,
-    int? downloadRetries,
-    double? seedingRatio,
-    int? seedingTime,
-    int? stalledTime,
-  }) => localImpl.updateSettings(
-    downloadDir: downloadDir,
-    speedLimit: speedLimit,
-    downloadThreads: downloadThreads,
-    concurrencyLimit: concurrencyLimit,
-    downloadTimeout: downloadTimeout,
-    downloadRetries: downloadRetries,
-    seedingRatio: seedingRatio,
-    seedingTime: seedingTime,
-    stalledTime: stalledTime,
+  static int get sessionInstallVersion =>
+      http_impl.HttpTransport.sessionInstallVersion;
+
+  static String get sessionCookieHeader =>
+      http_impl.HttpTransport.sessionCookieHeader;
+
+  static void applySession({
+    required String accessToken,
+    required String csrfToken,
+    String refreshToken = '',
+    int expiresIn = 0,
+    int refreshExpiresIn = 0,
+    int? installVersion,
+  }) => http_impl.HttpTransport.applySession(
+    accessToken: accessToken,
+    csrfToken: csrfToken,
+    refreshToken: refreshToken,
+    expiresIn: expiresIn,
+    refreshExpiresIn: refreshExpiresIn,
+    installVersion: installVersion,
   );
 
-  static Future<String> x0(String input) => localImpl.x0(input);
+  static void invalidateSession() =>
+      http_impl.HttpTransport.invalidateSession();
 
-  static Future<String> d0(String input) => localImpl.d0(input);
+  static void clearAuth({bool keepRefreshToken = false}) =>
+      http_impl.HttpTransport.clearAuth(keepRefreshToken: keepRefreshToken);
 
-  static Future<String?> encryptKey(String plainKey, String? masterKey) =>
-      localImpl.encryptKey(plainKey, masterKey);
+  static Future<bool> revokeSession() =>
+      http_impl.HttpTransport.revokeSession();
 
-  static Future<String?> decryptKey(String encryptedKey, String? masterKey) =>
-      localImpl.decryptKey(encryptedKey, masterKey);
+  static Future<void> logout() => http_impl.HttpTransport.logout();
 
   static String get baseUrl => impl.baseUrl;
 
   static String wrapImageUrl(String externalUrl) =>
       impl.wrapImageUrl(externalUrl);
 
-  // live/push streams
   static Stream<AddDownloadRequest> get addDownloadRequests =>
       impl.addDownloadRequests;
 
@@ -122,66 +111,293 @@ class BridgeService {
     http_impl.HttpTransport.restartPolling();
   }
 
-  static Future<bool> login({
-    required String username,
-    required String password,
-  }) => impl.login(username: username, password: password);
+  // ---------------------------------------------------------------------------
+  // Runtime / configuration
+  // ---------------------------------------------------------------------------
 
-  static Future<String?> testLogin({
-    required String host,
-    required int port,
-    required String username,
-    required String password,
-  }) => impl.testLogin(
-    host: host,
-    port: port,
-    username: username,
-    password: password,
-  );
+  static Future<bool> setNadekoHome(String path, String deviceId) async {
+    if (kIsWeb) return true;
+    return rinf_impl.setNadekoHome(path, deviceId);
+  }
 
-  static Future<bool> regenerateApiKey() => impl.regenerateApiKey();
+  static Future<bool> initDatabase() async {
+    if (kIsWeb) return true;
+    return rinf_impl.initDatabase();
+  }
 
-  static Future<String?> hashPassword(String plainText) =>
-      impl.hashPassword(plainText);
+  static Future<bool> generateMasterKey() async {
+    if (kIsWeb) return true;
+    return rinf_impl.generateMasterKey();
+  }
+
+  static Future<
+    ({
+      bool success,
+      String? error,
+      Map<String, dynamic>? settings,
+      bool isFirstRun,
+    })
+  >
+  initConfig() async {
+    if (kIsWeb) {
+      return (
+        success: false,
+        error: 'Config is not managed in the browser',
+        settings: null,
+        isFirstRun: false,
+      );
+    }
+    return rinf_impl.initConfig();
+  }
+
+  static Future<Map<String, dynamic>?> getGlobalSettings() async {
+    if (kIsWeb || PlatformService().isRemote) {
+      return impl.getSettings();
+    }
+    return rinf_impl.getGlobalSettings();
+  }
+
+  static Future<({bool success, String? error})> saveConfig(
+    Map<String, dynamic> settings,
+  ) async {
+    if (kIsWeb) {
+      final ok = await impl.saveSettings(settings);
+      return (success: ok, error: ok ? null : 'Failed to save settings');
+    }
+    return rinf_impl.saveConfig(settings);
+  }
+
+  static Future<bool> saveSettings(Map<String, dynamic> settings) async {
+    if (kIsWeb || PlatformService().isRemote) {
+      return impl.saveSettings(settings);
+    }
+    final result = await rinf_impl.saveConfig(settings);
+    return result.success;
+  }
+
+  static Future<bool> saveLocalConfig(Map<String, dynamic> settings) async {
+    if (kIsWeb) return true;
+    final result = await rinf_impl.saveConfig(settings);
+    return result.success;
+  }
+
+  static void startServer({required int port}) {
+    if (!kIsWeb) {
+      rinf_impl.RinfApiService().startServer(port: port);
+    }
+  }
+
+  static Future<bool> restartServer() => impl.restartServer();
+
+  static Future<bool> regenerateApiKey() async {
+    if (!kIsWeb && !PlatformService().isRemote) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        return local.regenerateApiKey();
+      }
+    }
+    return impl.regenerateApiKey();
+  }
 
   static Future<bool> changeCredentials({
     required String currentPassword,
     String? newUsername,
     String? newPassword,
     int? serverPort,
-  }) => impl.changeCredentials(
-    currentPassword: currentPassword,
-    newUsername: newUsername,
-    newPassword: newPassword,
-    serverPort: serverPort,
-  );
+  }) async {
+    if (!kIsWeb && !PlatformService().isRemote) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        return local.changeCredentials(
+          currentPassword: currentPassword,
+          newUsername: newUsername,
+          newPassword: newPassword,
+          serverPort: serverPort,
+        );
+      }
+    }
+    return impl.changeCredentials(
+      currentPassword: currentPassword,
+      newUsername: newUsername,
+      newPassword: newPassword,
+      serverPort: serverPort,
+    );
+  }
 
   static Future<bool> verifyPassword(String password) =>
       impl.verifyPassword(password);
 
-  static Future<String?> encrypt(String plainText) => impl.encrypt(plainText);
+  // ---------------------------------------------------------------------------
+  // Auth / accounts
+  // ---------------------------------------------------------------------------
 
-  static Future<String?> decrypt(String encryptedText) =>
-      impl.decrypt(encryptedText);
+  static Future<bool> login({
+    required String username,
+    required String password,
+  }) => impl.login(username: username, password: password);
+
+  static Future<bool> testLogin({
+    required String host,
+    required int port,
+    required String username,
+    required String password,
+  }) async {
+    if (!kIsWeb) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        final result = await local.testLoginSignal(
+          host: host,
+          port: port,
+          username: username,
+          password: password,
+        );
+        return result.success;
+      }
+    }
+    return impl.testLogin(
+      host: host,
+      port: port,
+      username: username,
+      password: password,
+    );
+  }
+
+  static Future<({bool success, String? error})> addAccount({
+    required String host,
+    required int port,
+    required String username,
+    required String password,
+    required String label,
+  }) async {
+    if (!kIsWeb) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        final result = await local.addAccountSignal(
+          host: host,
+          port: port,
+          username: username,
+          password: password,
+          label: label,
+        );
+        if (result.success) await SettingsManager.reloadConfig();
+        return result;
+      }
+    }
+    return (success: false, error: 'Account management requires the hub');
+  }
+
+  static Future<({bool success, String? error})> removeAccount({
+    required String host,
+    required int port,
+    required String username,
+  }) async {
+    if (!kIsWeb) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        final result = await local.removeAccountSignal(
+          host: host,
+          port: port,
+          username: username,
+        );
+        if (result.success) await SettingsManager.reloadConfig();
+        return result;
+      }
+    }
+    return (success: false, error: 'Account management requires the hub');
+  }
+
+  static Future<({bool success, String? error})> updateCredentials({
+    required String currentPassword,
+    String? newUsername,
+    String? newPassword,
+    int? serverPort,
+  }) async {
+    if (!kIsWeb) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        final result = await local.updateCredentialsSignal(
+          currentPassword: currentPassword,
+          newUsername: newUsername,
+          newPassword: newPassword,
+          serverPort: serverPort,
+        );
+        return result;
+      }
+    }
+    final ok = await impl.changeCredentials(
+      currentPassword: currentPassword,
+      newUsername: newUsername,
+      newPassword: newPassword,
+      serverPort: serverPort,
+    );
+    return (success: ok, error: ok ? null : 'Failed to update credentials');
+  }
+
+  static Future<
+    ({
+      bool success,
+      bool unauthorized,
+      String accessToken,
+      String csrfToken,
+      int expiresIn,
+      String refreshToken,
+      int refreshExpiresIn,
+      String username,
+      String label,
+      String? error,
+    })
+  >
+  signInStoredAccount({
+    required String host,
+    required int port,
+    required String username,
+  }) async {
+    if (kIsWeb) {
+      return (
+        success: false,
+        unauthorized: false,
+        accessToken: '',
+        csrfToken: '',
+        expiresIn: 0,
+        refreshToken: '',
+        refreshExpiresIn: 0,
+        username: username,
+        label: '',
+        error: 'Stored sign-in is not available in the browser',
+      );
+    }
+    final local = localImpl;
+    if (local is rinf_impl.RinfApiService) {
+      return local.signInStoredAccountSignal(
+        host: host,
+        port: port,
+        username: username,
+      );
+    }
+    return (
+      success: false,
+      unauthorized: false,
+      accessToken: '',
+      csrfToken: '',
+      expiresIn: 0,
+      refreshToken: '',
+      refreshExpiresIn: 0,
+      username: username,
+      label: '',
+      error: 'Stored sign-in is unavailable',
+    );
+  }
 
   static Future<String?> getServerVersion() => impl.getServerVersion();
 
   static Future<Map<String, dynamic>?> getSettings() => impl.getSettings();
 
-  static Future<bool> saveSettings(Map<String, dynamic> settings) =>
-      impl.saveSettings(settings);
+  static Future<bool> restartServerHttp() => impl.restartServer();
 
-  /// Persists [settings] into the config document via the hub (native-only).
-  static Future<bool> writeLocalConfig(
-    String configPath,
-    Map<String, dynamic> settings,
-  ) => rinf_impl.writeLocalConfig(configPath, settings);
+  // ---------------------------------------------------------------------------
+  // Downloads
+  // ---------------------------------------------------------------------------
 
-  /// Reads [configPath] via the hub (native-only).
-  static Future<({bool success, String? error, Map<String, dynamic>? settings})>
-  readLocalConfig(String configPath) => rinf_impl.readLocalConfig(configPath);
-
-  static Future<bool> restartServer() => impl.restartServer();
   static Future<DownloadList?> getDownloadList({
     String? id,
     int offsetIndex = 0,
