@@ -409,6 +409,7 @@ class BridgeService {
     int? sortBy,
     bool? ascending,
     List<String> categories = const [],
+    String? revision,
   }) => impl.getDownloadList(
     id: id,
     offsetIndex: offsetIndex,
@@ -420,6 +421,7 @@ class BridgeService {
     sortBy: sortBy,
     ascending: ascending,
     categories: categories,
+    revision: revision,
   );
 
   static Stream<DownloadList> streamDownloadList({
@@ -434,6 +436,7 @@ class BridgeService {
     bool? ascending,
     List<String> categories = const [],
     Duration interval = const Duration(milliseconds: 500),
+    String? revision,
   }) => impl.streamDownloadList(
     id: id,
     offsetIndex: offsetIndex,
@@ -446,6 +449,7 @@ class BridgeService {
     ascending: ascending,
     categories: categories,
     interval: interval,
+    revision: revision,
   );
 
   static Future<DownloadDetails?> getDownloadDetails(String id) =>

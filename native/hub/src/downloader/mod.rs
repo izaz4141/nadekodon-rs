@@ -452,6 +452,7 @@ pub async fn get_download_list(context: Arc<AppContext>) {
             sort_by: query.sort_by,
             ascending: query.ascending,
             categories: query.categories,
+            revision: query.revision,
         };
         let manager = manager(&context).await;
         match downloader::get_download_list_internal(&manager, cquery).await {
@@ -479,6 +480,8 @@ pub async fn get_download_list(context: Arc<AppContext>) {
                     total_count: list.total_count,
                     start_index: list.start_index,
                     tag: list.tag,
+                    revision: list.revision,
+                    ids: list.ids,
                 }
                 .send_signal_to_dart()
             }

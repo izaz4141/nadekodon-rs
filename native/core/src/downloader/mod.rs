@@ -426,6 +426,30 @@ pub async fn spawn_download_worker_internal(
     }
 }
 
+/// Resolves the `[start, end)` window of the filtered list for a request.
+///
+/// `before` and `after` are measured around `offset_index`, so a chunk request
+/// is `before = 0` and `after = chunk_size - 1`. Out-of-range offsets yield an
+/// empty window instead of clamping onto the last row.
+fn slice_window(len: usize, offset_index: u32, before: u32, after: u32) -> (usize, usize) {
+    let offset = (offset_index as usize).min(len);
+    let start = offset.saturating_sub(before as usize);
+    let end = (offset + after as usize + 1).min(len);
+    (start, end.max(start))
+}
+
+/// Stable fingerprint of the ordered id sequence.
+fn order_revision(ids: impl IntoIterator<Item = String>) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in ids {
+        for byte in id.as_bytes().iter().chain(std::iter::once(&0x1f)) {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
 pub async fn get_download_list_internal(
     manager: &Arc<DownloadManager>,
     query: signals::GetDownloadListRequest,
@@ -513,11 +537,19 @@ pub async fn get_download_list_internal(
             }
 
             let total_count = filtered.len() as u64;
+            let (start, end) = slice_window(
+                filtered.len(),
+                query.offset_index,
+                query.before,
+                query.after,
+            );
 
-            let start = (query.offset_index as usize)
-                .saturating_sub(query.before as usize)
-                .min(filtered.len().saturating_sub(1));
-            let end = (query.offset_index as usize + query.after as usize + 1).min(filtered.len());
+            let revision = order_revision(filtered.iter().map(|info| info.id.to_string()));
+            let ids = if query.revision.as_deref() == Some(revision.as_str()) {
+                None
+            } else {
+                Some(filtered.iter().map(|info| info.id.to_string()).collect())
+            };
 
             let slice = &filtered[start..end];
             let mut download_list = Vec::new();
@@ -553,6 +585,8 @@ pub async fn get_download_list_internal(
                 total_count,
                 start_index: start as u64,
                 tag: query.tag,
+                revision,
+                ids,
             })
         }
         Err(e) => Err(e),
@@ -650,4 +684,46 @@ pub async fn get_download_details_internal(
 
 pub async fn perform_ffmpeg_request_android(_args: Vec<String>) -> Result<bool, String> {
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{order_revision, slice_window};
+
+    #[test]
+    fn chunk_window_starts_at_offset() {
+        assert_eq!(slice_window(100, 50, 0, 49), (50, 100));
+        assert_eq!(slice_window(500, 100, 0, 49), (100, 150));
+    }
+
+    #[test]
+    fn viewport_window_keeps_before_rows() {
+        assert_eq!(slice_window(100, 50, 5, 20), (45, 71));
+    }
+
+    #[test]
+    fn window_clamps_to_the_end() {
+        assert_eq!(slice_window(100, 90, 0, 49), (90, 100));
+    }
+
+    #[test]
+    fn out_of_range_offset_is_empty() {
+        assert_eq!(slice_window(100, 500, 0, 49), (100, 100));
+        assert_eq!(slice_window(0, 0, 5, 10), (0, 0));
+    }
+
+    #[test]
+    fn before_larger_than_offset_is_clamped() {
+        assert_eq!(slice_window(100, 3, 5, 5), (0, 9));
+    }
+
+    #[test]
+    fn revision_is_stable_and_order_sensitive() {
+        let a = vec!["a".to_string(), "b".to_string()];
+        let b = vec!["b".to_string(), "a".to_string()];
+        assert_eq!(order_revision(a.clone()), order_revision(a.clone()));
+        assert_ne!(order_revision(a.clone()), order_revision(b));
+        assert_ne!(order_revision(a.clone()), order_revision(a[..1].to_vec()));
+        assert_eq!(order_revision(Vec::new()), "cbf29ce484222325");
+    }
 }

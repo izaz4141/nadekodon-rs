@@ -91,51 +91,81 @@ pub async fn handle_get_download_list_stream(
     let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    let frames = stream::unfold(
-        (manager, payload, ticker, operation_signals, restart_wait),
-        |(manager, payload, mut ticker, operation_signals, mut restart_wait)| async move {
-            tokio::select! {
-                _ = restart_wait.as_mut() => return None,
-                _ = operation_signals.wait_for_shutdown() => return None,
-                _ = ticker.tick() => {}
-            }
-
-            let frame = match tokio::time::timeout(
-                STREAM_TICK_TIMEOUT,
-                nadekodon_core::downloader::get_download_list_internal(&manager, payload.clone()),
-            )
-            .await
-            {
-                Ok(Ok(list)) => serde_json::to_string(&list),
-                Ok(Err(e)) => serde_json::to_string(&serde_json::json!({
-                    "id": payload.id,
-                    "error": e.to_string(),
-                })),
-                Err(_) => serde_json::to_string(&serde_json::json!({
-                    "id": payload.id,
-                    "error": "Timed out while building download list",
-                })),
-            };
-
-            match frame {
-                Ok(mut line) => {
-                    line.push('\n');
-                    Some((
-                        Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)),
-                        (manager, payload, ticker, operation_signals, restart_wait),
-                    ))
+    let frames =
+        stream::unfold(
+            (
+                manager,
+                payload.revision.clone(),
+                payload,
+                ticker,
+                operation_signals,
+                restart_wait,
+            ),
+            |(
+                manager,
+                mut last_revision,
+                payload,
+                mut ticker,
+                operation_signals,
+                mut restart_wait,
+            )| async move {
+                tokio::select! {
+                    _ = restart_wait.as_mut() => return None,
+                    _ = operation_signals.wait_for_shutdown() => return None,
+                    _ = ticker.tick() => {}
                 }
-                Err(e) => {
-                    nadekodon_core::utils::logger::error(&format!(
-                        "Failed to serialize download list stream frame: {}",
-                        e
-                    ));
-                    None
+
+                // Only ship the ordered id list when the revision changed, either
+                // since the client's last frame or since this connection started.
+                let mut query = payload.clone();
+                query.revision = last_revision.clone();
+
+                let frame = match tokio::time::timeout(
+                    STREAM_TICK_TIMEOUT,
+                    nadekodon_core::downloader::get_download_list_internal(&manager, query),
+                )
+                .await
+                {
+                    Ok(Ok(list)) => {
+                        last_revision = Some(list.revision.clone());
+                        serde_json::to_string(&list)
+                    }
+                    Ok(Err(e)) => serde_json::to_string(&serde_json::json!({
+                        "id": payload.id,
+                        "error": e.to_string(),
+                    })),
+                    Err(_) => serde_json::to_string(&serde_json::json!({
+                        "id": payload.id,
+                        "error": "Timed out while building download list",
+                    })),
+                };
+
+                match frame {
+                    Ok(mut line) => {
+                        line.push('\n');
+                        Some((
+                            Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)),
+                            (
+                                manager,
+                                last_revision,
+                                payload,
+                                ticker,
+                                operation_signals,
+                                restart_wait,
+                            ),
+                        ))
+                    }
+                    Err(e) => {
+                        nadekodon_core::utils::logger::error(&format!(
+                            "Failed to serialize download list stream frame: {}",
+                            e
+                        ));
+                        None
+                    }
                 }
-            }
-        },
-    )
-    .take(max_ticks as usize);
+            },
+        )
+        .take(max_ticks as usize);
 
     Response::builder()
         .status(StatusCode::OK)

@@ -66,6 +66,7 @@ pub struct GetDownloadListRequest {
     pub sort_by: Option<i32>,
     pub ascending: Option<bool>,
     pub categories: Vec<String>,
+    pub revision: Option<String>,
 }
 
 #[derive(Serialize, RustSignal)]
@@ -75,6 +76,8 @@ pub struct GetDownloadListResponse {
     pub total_count: u64,
     pub start_index: u64,
     pub tag: Option<i32>,
+    pub revision: String,
+    pub ids: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, SignalPiece)]

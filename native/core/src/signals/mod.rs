@@ -111,6 +111,9 @@ pub struct GetDownloadListRequest {
     pub sort_by: Option<i32>,
     pub ascending: Option<bool>,
     pub categories: Vec<String>,
+    /// Revision the caller already holds. When it matches the current one the
+    /// response omits the ordered id list.
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -120,6 +123,11 @@ pub struct GetDownloadListResponse {
     pub total_count: u64,
     pub start_index: u64,
     pub tag: Option<i32>,
+    /// Fingerprint of the ordered, filtered id sequence.
+    pub revision: String,
+    /// Ordered ids of the whole filtered list. Only sent when the caller's
+    /// revision does not match.
+    pub ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

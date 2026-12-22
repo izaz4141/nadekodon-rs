@@ -20,6 +20,7 @@ mixin DownloadHttpApi {
     required int? sortBy,
     required bool? ascending,
     required List<String> categories,
+    String? revision,
   }) {
     return {
       'id': id,
@@ -32,6 +33,7 @@ mixin DownloadHttpApi {
       'sort_by': ?sortBy,
       'ascending': ?ascending,
       'categories': categories,
+      'revision': ?revision,
     };
   }
 
@@ -65,6 +67,8 @@ mixin DownloadHttpApi {
       totalCount: Uint64.fromBigInt(BigInt.from(data['total_count'] ?? 0)),
       startIndex: Uint64.fromBigInt(BigInt.from(data['start_index'] ?? 0)),
       tag: data['tag'] as int?,
+      revision: data['revision'] as String? ?? '',
+      ids: (data['ids'] as List?)?.cast<String>(),
     );
   }
 
@@ -79,6 +83,7 @@ mixin DownloadHttpApi {
     int? sortBy,
     bool? ascending,
     List<String> categories = const [],
+    String? revision,
   }) async {
     try {
       final requestId = id ?? newSignalId();
@@ -93,6 +98,7 @@ mixin DownloadHttpApi {
         sortBy: sortBy,
         ascending: ascending,
         categories: categories,
+        revision: revision,
       );
 
       final response = await HttpTransport.post(
@@ -127,6 +133,7 @@ mixin DownloadHttpApi {
     bool? ascending,
     List<String> categories = const [],
     Duration interval = const Duration(milliseconds: 500),
+    String? revision,
   }) {
     final requestId = id ?? newSignalId();
     final payload = _downloadListPayload(
@@ -140,7 +147,9 @@ mixin DownloadHttpApi {
       sortBy: sortBy,
       ascending: ascending,
       categories: categories,
+      revision: revision,
     );
+    var knownRevision = revision;
 
     var cancelled = false;
     Timer? retryTimer;
@@ -185,6 +194,7 @@ mixin DownloadHttpApi {
             ascending: ascending,
             categories: categories,
             interval: interval,
+            revision: knownRevision,
           ).listen(
             (list) {
               if (!cancelled) controller.add(list);
@@ -204,6 +214,11 @@ mixin DownloadHttpApi {
       while (!cancelled) {
         var receivedFrame = false;
         try {
+          if (knownRevision == null) {
+            payload.remove('revision');
+          } else {
+            payload['revision'] = knownRevision;
+          }
           final stream = HttpTransport.postNdjson(
             '/api/nadeko/download/list/stream'
             '?interval_ms=${interval.inMilliseconds.clamp(100, 10000)}',
@@ -235,9 +250,12 @@ mixin DownloadHttpApi {
 
                 receivedFrame = true;
                 attempt = 0;
-                controller.add(
-                  _downloadListFromJson(decoded, fallbackId: requestId),
+                final list = _downloadListFromJson(
+                  decoded,
+                  fallbackId: requestId,
                 );
+                if (list.revision.isNotEmpty) knownRevision = list.revision;
+                controller.add(list);
               } catch (e, stackTrace) {
                 if (!done.isCompleted) done.completeError(e, stackTrace);
                 unawaited(subscription?.cancel());
@@ -352,8 +370,10 @@ mixin DownloadHttpApi {
     required bool? ascending,
     required List<String> categories,
     required Duration interval,
+    String? revision,
   }) {
     var cancelled = false;
+    var knownRevision = revision;
     Timer? delayTimer;
     Completer<void>? delayCompleter;
     late final StreamController<DownloadList> controller;
@@ -392,9 +412,13 @@ mixin DownloadHttpApi {
           sortBy: sortBy,
           ascending: ascending,
           categories: categories,
+          revision: knownRevision,
         );
         if (cancelled) return;
-        if (list != null) controller.add(list);
+        if (list != null) {
+          if (list.revision.isNotEmpty) knownRevision = list.revision;
+          controller.add(list);
+        }
         await cancellableDelay();
       }
     }

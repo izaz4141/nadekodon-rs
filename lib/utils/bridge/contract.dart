@@ -45,6 +45,7 @@ abstract class ApiServiceContract {
     int? sortBy,
     bool? ascending,
     List<String> categories,
+    String? revision,
   });
   Stream<DownloadList> streamDownloadList({
     String? id,
@@ -58,6 +59,7 @@ abstract class ApiServiceContract {
     bool? ascending,
     List<String> categories,
     Duration interval,
+    String? revision,
   });
   Future<DownloadDetails?> getDownloadDetails(String id);
   String getDownloadUrl(String id);

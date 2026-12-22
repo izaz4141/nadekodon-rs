@@ -95,7 +95,10 @@ class NotificationService {
 
   bool _isInitialized = false;
   bool _authListening = false;
-  StreamSubscription<DownloadList>? _listSubscription;
+  bool _listening = false;
+  bool _polling = false;
+  String? _listRevision;
+  Timer? _pollTimer;
   ReceivePort? _port;
 
   final Map<String, String> _runningDownloads = {};
@@ -182,49 +185,54 @@ class NotificationService {
       SettingsManager.authChanges.addListener(_onAuthChanged);
     }
 
-    if (_listSubscription != null) return;
+    if (_listening) return;
+    _listening = true;
 
     init();
 
-    _subscribeToList();
+    _startPolling();
   }
 
-  void _subscribeToList() {
-    // One long-lived subscription for running/seeding downloads.
-    _listSubscription =
-        BridgeService.streamDownloadList(
-          offsetIndex: 0,
-          before: 0,
-          after: 100,
-          statuses: ["Running", "Seeding"],
-          tag: 2, // Notification tag
-          searchQuery: null,
-          sortBy: 0,
-          ascending: false,
-          categories: const [],
-          interval: const Duration(seconds: 1),
-        ).listen(
-          (message) {
-            if (message.tag == 2) {
-              _updateNotifications(message.list);
-            }
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            debugPrint('Notification download list stream error: $error');
-            // Only authorization failures terminate the stream; wait for
-            // credentials to change instead of retrying with rejected ones.
-            _listSubscription = null;
-          },
-          onDone: () {
-            _listSubscription = null;
-          },
-        );
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      unawaited(_pollOnce());
+    });
+    unawaited(_pollOnce());
+  }
+
+  Future<void> _pollOnce() async {
+    if (_polling) return;
+    _polling = true;
+    try {
+      final list = await BridgeService.getDownloadList(
+        offsetIndex: 0,
+        before: 0,
+        after: 100,
+        statuses: const ["Running", "Seeding"],
+        tag: 2, // Notification tag
+        searchQuery: null,
+        sortBy: 0,
+        ascending: false,
+        categories: const [],
+        revision: _listRevision,
+      );
+      if (!_listening) return;
+      if (list != null) {
+        if (list.revision.isNotEmpty) _listRevision = list.revision;
+        await _updateNotifications(list.list);
+      }
+    } catch (e) {
+      debugPrint('Notification download list poll failed: $e');
+    } finally {
+      _polling = false;
+    }
   }
 
   void _onAuthChanged() {
-    _listSubscription?.cancel();
-    _listSubscription = null;
-    _subscribeToList();
+    if (!_listening) return;
+    _listRevision = null;
+    _startPolling();
   }
 
   void stopListening() {
@@ -235,8 +243,9 @@ class NotificationService {
     IsolateNameServer.removePortNameMapping(notificationPortName);
     _port?.close();
     _port = null;
-    _listSubscription?.cancel();
-    _listSubscription = null;
+    _listening = false;
+    _pollTimer?.cancel();
+    _pollTimer = null;
     cancelAll();
   }
 

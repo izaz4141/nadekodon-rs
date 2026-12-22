@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
+import 'package:nadekodon/models/download_list_cache.dart';
 import 'package:nadekodon/ui/widgets/components/download_card.dart';
 import 'package:nadekodon/ui/widgets/components/web_context_menu.dart';
 import 'package:nadekodon/ui/widgets/dialog/delete_download.dart';
@@ -14,6 +15,8 @@ import 'package:nadekodon/ui/widgets/dialog/download_context_menu.dart';
 
 class DownloadPage extends StatefulWidget {
   const DownloadPage({super.key});
+
+  static const _chunkRetryDelay = Duration(seconds: 3);
 
   static const activeStatuses = {
     DownloadStatus.queued,
@@ -35,20 +38,28 @@ class DownloadPage extends StatefulWidget {
 }
 
 class _DownloadListState {
-  List<DownloadItem?> items = [];
-  int totalCount = 0;
-  bool isLoading = true;
+  _DownloadListState({required this.statuses, required this.tag});
+
+  final Set<DownloadStatus> statuses;
+  final int tag;
+
+  final DownloadListCache<DownloadItem> cache = DownloadListCache<DownloadItem>(
+    idOf: (item) => item.id,
+  );
   final ScrollController scrollController = ScrollController();
   final Set<String> selectedIds = {};
 
   StreamSubscription<DownloadList>? streamSubscription;
   String? streamId;
-  int? loadedStart;
-  int? loadedEnd;
-  int? requestedStart;
-  int? requestedEnd;
-  bool connecting = false;
+  int? windowStartChunk;
+  int? windowEndChunk;
+  bool connecting = true;
   bool authBlocked = false;
+  bool refreshingOrder = false;
+  int generation = 0;
+  final Map<int, DateTime> chunkRetryAt = {};
+  Timer? rangeDebounce;
+  Timer? retryTimer;
 
   bool get isSelectionMode => selectedIds.isNotEmpty;
 }
@@ -56,10 +67,15 @@ class _DownloadListState {
 class _DownloadPageState extends State<DownloadPage>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  Timer? _rangeDebounce;
 
-  final _activeState = _DownloadListState();
-  final _completedState = _DownloadListState();
+  final _activeState = _DownloadListState(
+    statuses: DownloadPage.activeStatuses,
+    tag: 0,
+  );
+  final _completedState = _DownloadListState(
+    statuses: DownloadPage.completedStatuses,
+    tag: 1,
+  );
 
   // Search and Sort State
   String _searchQuery = "";
@@ -84,12 +100,14 @@ class _DownloadPageState extends State<DownloadPage>
 
   @override
   void dispose() {
-    _rangeDebounce?.cancel();
     SettingsManager.authChanges.removeListener(_onAuthChanged);
-    _activeState.streamSubscription?.cancel();
-    _completedState.streamSubscription?.cancel();
     _activeState.scrollController.removeListener(_onActiveScroll);
     _completedState.scrollController.removeListener(_onCompletedScroll);
+    for (final state in [_activeState, _completedState]) {
+      state.rangeDebounce?.cancel();
+      state.retryTimer?.cancel();
+      state.streamSubscription?.cancel();
+    }
     _tabController.dispose();
     _activeState.scrollController.dispose();
     _completedState.scrollController.dispose();
@@ -107,75 +125,167 @@ class _DownloadPageState extends State<DownloadPage>
     final state = tag == 0 ? _activeState : _completedState;
     if (state.streamId != null && message.id != state.streamId) return;
 
-    final startIndex = message.startIndex.toInt();
-    final totalCount = message.totalCount.toInt();
-    state.loadedStart = startIndex;
-    state.loadedEnd = startIndex + message.list.length;
+    _mergeFrame(state, message);
     state.connecting = false;
-    final newItems = message.list.map((d) {
-      final status = parseDownloadStatus(d.state);
-      return DownloadItem(
-        id: d.id,
-        downloadType: d.downloadType,
-        name: d.name,
-        dest: d.dest,
-        downloaded: d.downloaded.toInt(),
-        total: d.totalSize?.toInt(),
-        status: status,
-        dspeed: d.dspeed,
-        uspeed: d.uspeed,
-        referer: d.referer,
-      );
-    }).toList();
+    setState(() {});
 
-    setState(() {
-      state.isLoading = false;
-      if (state.items.length != totalCount) {
-        // Resize if total count changed
-        if (totalCount > state.items.length) {
-          state.items.addAll(
-            List.filled(totalCount - state.items.length, null),
-          );
-        } else {
-          state.items = state.items.sublist(0, totalCount);
-        }
-      }
-      state.totalCount = totalCount;
-
-      for (int i = 0; i < newItems.length; i++) {
-        if (startIndex + i < state.items.length) {
-          state.items[startIndex + i] = newItems[i];
-        }
-      }
-    });
-
-    // The viewport may have moved before this first frame arrived (for
-    // example while a filter reset was connecting). Re-check coverage.
-    if (!_rangeCoversVisibleRange(state) &&
-        !(_rangeDebounce?.isActive ?? false)) {
-      _scheduleRangeCheck();
+    // The viewport may have moved while the frame was in flight.
+    if (!_windowCoversVisible(state) &&
+        !(state.rangeDebounce?.isActive ?? false)) {
+      _scheduleRangeCheck(state);
     }
   }
 
-  void _onActiveScroll() => _scheduleRangeCheck();
-  void _onCompletedScroll() => _scheduleRangeCheck();
+  void _mergeFrame(_DownloadListState state, DownloadList message) {
+    state.cache.applyWindow(
+      revision: message.revision,
+      startIndex: message.startIndex.toInt(),
+      totalCount: message.totalCount.toInt(),
+      ids: message.ids,
+      rows: message.list.map(_toItem).toList(),
+    );
+    state.cache.prune(centerChunk: _visibleChunks(state).centerChunk);
+    if (state.cache.stale) _refreshOrder(state);
+  }
 
-  void _scheduleRangeCheck() {
-    _rangeDebounce?.cancel();
-    _rangeDebounce = Timer(const Duration(milliseconds: 300), () {
+  DownloadItem _toItem(DownloadGlance glance) {
+    return DownloadItem(
+      id: glance.id,
+      downloadType: glance.downloadType,
+      name: glance.name,
+      dest: glance.dest,
+      downloaded: glance.downloaded.toInt(),
+      total: glance.totalSize?.toInt(),
+      status: parseDownloadStatus(glance.state),
+      dspeed: glance.dspeed,
+      uspeed: glance.uspeed,
+      referer: glance.referer,
+    );
+  }
+
+  /// Fetches a frame that carries the ordered id list, used when a merge could
+  /// not be matched against the cached order.
+  void _refreshOrder(_DownloadListState state) {
+    if (state.refreshingOrder) return;
+    state.refreshingOrder = true;
+    final generation = state.generation;
+    unawaited(() async {
+      try {
+        final list = await BridgeService.getDownloadList(
+          offsetIndex: 0,
+          before: 0,
+          after: 0,
+          statuses: _statusStrings(state.statuses),
+          tag: state.tag,
+          searchQuery: _searchQuery.isNotEmpty ? _searchQuery : null,
+          sortBy: _sortBy,
+          ascending: _ascending,
+          categories: const [],
+          revision: null,
+        );
+        if (!mounted || state.generation != generation || list == null) return;
+        _mergeFrame(state, list);
+        setState(() {});
+      } finally {
+        state.refreshingOrder = false;
+      }
+    }());
+  }
+
+  void _onActiveScroll() => _scheduleRangeCheck(_activeState);
+  void _onCompletedScroll() => _scheduleRangeCheck(_completedState);
+
+  void _scheduleRangeCheck(_DownloadListState state) {
+    state.rangeDebounce?.cancel();
+    state.rangeDebounce = Timer(const Duration(milliseconds: 150), () {
       if (!mounted) return;
-      _ensureStreamsCoverVisibleRange();
+      _ensureWindow(state);
     });
   }
 
-  void _ensureStreamsCoverVisibleRange() {
-    if (!_activeState.authBlocked && !_rangeCoversVisibleRange(_activeState)) {
-      _startListStream(_activeState, DownloadPage.activeStatuses, 0);
+  void _ensureWindow(_DownloadListState state) {
+    if (!mounted || state.authBlocked) return;
+
+    final desired = _desiredChunkWindow(state);
+    if (_windowCoversVisible(state)) {
+      _loadMissingChunks(state);
+      return;
     }
-    if (!_completedState.authBlocked &&
-        !_rangeCoversVisibleRange(_completedState)) {
-      _startListStream(_completedState, DownloadPage.completedStatuses, 1);
+
+    _startListStream(state, desired.first, desired.last);
+    _loadMissingChunks(state);
+  }
+
+  bool _windowCoversVisible(_DownloadListState state) {
+    final currentFirst = state.windowStartChunk;
+    final currentLast = state.windowEndChunk;
+    if (state.streamSubscription == null ||
+        currentFirst == null ||
+        currentLast == null) {
+      return false;
     }
+    final desired = _desiredChunkWindow(state);
+    return desired.first >= currentFirst && desired.last <= currentLast;
+  }
+
+  void _loadMissingChunks(_DownloadListState state) {
+    final visible = _visibleChunks(state);
+    for (final chunk in state.cache.chunksToLoad(visible.first, visible.last)) {
+      _requestChunk(state, chunk);
+    }
+  }
+
+  void _requestChunk(_DownloadListState state, int chunk) {
+    final cache = state.cache;
+    if (cache.isChunkComplete(chunk) ||
+        cache.chunkState(chunk) == DownloadChunkState.loading) {
+      return;
+    }
+    final retryAt = state.chunkRetryAt[chunk];
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) return;
+    // Chunks inside the subscribed window arrive with the stream.
+    final windowFirst = state.windowStartChunk;
+    final windowLast = state.windowEndChunk;
+    if (state.streamSubscription != null &&
+        windowFirst != null &&
+        windowLast != null &&
+        chunk >= windowFirst &&
+        chunk <= windowLast) {
+      return;
+    }
+    cache.markLoading(chunk);
+    final generation = state.generation;
+    final chunkSize = DownloadListCache.defaultChunkSize;
+    unawaited(() async {
+      final list = await BridgeService.getDownloadList(
+        offsetIndex: chunk * chunkSize,
+        before: 0,
+        after: chunkSize - 1,
+        statuses: _statusStrings(state.statuses),
+        tag: state.tag,
+        searchQuery: _searchQuery.isNotEmpty ? _searchQuery : null,
+        sortBy: _sortBy,
+        ascending: _ascending,
+        categories: const [],
+        revision: cache.revision,
+      );
+      if (!mounted || state.generation != generation) return;
+      if (list == null) {
+        cache.markError(chunk);
+        state.chunkRetryAt[chunk] = DateTime.now().add(
+          DownloadPage._chunkRetryDelay,
+        );
+        state.retryTimer ??= Timer(DownloadPage._chunkRetryDelay, () {
+          state.retryTimer = null;
+          if (!mounted) return;
+          _loadMissingChunks(state);
+        });
+        return;
+      }
+      state.chunkRetryAt.remove(chunk);
+      _mergeFrame(state, list);
+      setState(() {});
+    }());
   }
 
   void _onAuthChanged() {
@@ -187,59 +297,76 @@ class _DownloadPageState extends State<DownloadPage>
 
   void _startAllStreams() {
     if (!mounted) return;
-    _startListStream(_activeState, DownloadPage.activeStatuses, 0);
-    _startListStream(_completedState, DownloadPage.completedStatuses, 1);
+    _ensureWindow(_activeState);
+    _ensureWindow(_completedState);
   }
 
-  ({int offsetIndex, int before, int after}) _visibleWindow(
+  double _estimatedItemExtent() {
+    final scale = AppTheme.spaceScale(context);
+    final textHeight =
+        (Theme.of(context).textTheme.bodyMedium?.fontSize ?? AppTheme.textMD) *
+        1.4;
+    return AppTheme.spaceXS * 2 * scale +
+        AppTheme.spaceSM * 2 * scale +
+        textHeight +
+        AppTheme.spaceSM * 3 * scale +
+        AppTheme.iconLG * AppTheme.iconScale(context);
+  }
+
+  ({int first, int last, int centerChunk}) _visibleChunks(
     _DownloadListState state,
   ) {
-    const itemHeight = 80.0;
-    final double offset = state.scrollController.hasClients
-        ? state.scrollController.offset
-        : 0;
-    final double viewportHeight = state.scrollController.hasClients
-        ? state.scrollController.position.viewportDimension
-        : MediaQuery.of(context).size.height;
+    final total = state.cache.totalCount;
+    final position = state.scrollController.hasClients
+        ? state.scrollController.position
+        : null;
+    final extent = _estimatedItemExtent();
+    final offset = position?.pixels ?? 0.0;
+    final viewport =
+        position?.viewportDimension ?? MediaQuery.sizeOf(context).height;
 
-    final int offsetIndex = (offset / itemHeight).floor().clamp(
-      0,
-      state.totalCount,
-    );
-    final int after = (viewportHeight / itemHeight).ceil() + 5;
-    const int before = 5;
-    return (offsetIndex: offsetIndex, before: before, after: after);
-  }
-
-  bool _rangeCoversVisibleRange(_DownloadListState state) {
-    final window = _visibleWindow(state);
-    final desiredStart = (window.offsetIndex - window.before).clamp(
-      0,
-      state.totalCount,
-    );
-    final desiredEnd = (window.offsetIndex + window.after + 1).clamp(
-      0,
-      state.totalCount,
-    );
-
-    if (state.connecting) {
-      final requestedStart = state.requestedStart;
-      final requestedEnd = state.requestedEnd;
-      if (requestedStart == null || requestedEnd == null) return false;
-      return desiredStart >= requestedStart && desiredEnd <= requestedEnd;
+    var first = (offset / extent).floor();
+    var last = ((offset + viewport) / extent).ceil();
+    if (total > 0) {
+      first = first.clamp(0, total - 1);
+      last = last.clamp(0, total - 1);
+    } else {
+      first = 0;
+      last = 0;
     }
 
-    final loadedStart = state.loadedStart;
-    final loadedEnd = state.loadedEnd;
-    if (loadedStart == null || loadedEnd == null) return false;
+    const chunkSize = DownloadListCache.defaultChunkSize;
+    final firstChunk = first ~/ chunkSize;
+    final lastChunk = last ~/ chunkSize;
+    return (
+      first: first,
+      last: last,
+      centerChunk: (firstChunk + lastChunk) ~/ 2,
+    );
+  }
 
-    return desiredStart >= loadedStart && desiredEnd <= loadedEnd;
+  ({int first, int last}) _desiredChunkWindow(_DownloadListState state) {
+    const chunkSize = DownloadListCache.defaultChunkSize;
+    const preloadChunks = 1;
+    final chunkCount = state.cache.chunkCount;
+    if (chunkCount == 0) return (first: 0, last: 0);
+
+    final visible = _visibleChunks(state);
+    final first = (visible.first ~/ chunkSize - preloadChunks).clamp(
+      0,
+      chunkCount - 1,
+    );
+    final last = (visible.last ~/ chunkSize + preloadChunks).clamp(
+      0,
+      chunkCount - 1,
+    );
+    return (first: first, last: last);
   }
 
   void _startListStream(
     _DownloadListState state,
-    Set<DownloadStatus> statuses,
-    int tag,
+    int firstChunk,
+    int lastChunk,
   ) {
     if (!mounted) return;
     // Authorization failures wait for an auth change before reconnecting.
@@ -247,40 +374,33 @@ class _DownloadPageState extends State<DownloadPage>
 
     state.streamSubscription?.cancel();
     state.streamSubscription = null;
-    state.loadedStart = null;
-    state.loadedEnd = null;
     state.connecting = true;
+    state.windowStartChunk = firstChunk;
+    state.windowEndChunk = lastChunk;
 
-    final window = _visibleWindow(state);
-    state.requestedStart = (window.offsetIndex - window.before).clamp(
-      0,
-      state.totalCount,
-    );
-    state.requestedEnd = (window.offsetIndex + window.after + 1).clamp(
-      0,
-      state.totalCount,
-    );
+    const chunkSize = DownloadListCache.defaultChunkSize;
     final streamId =
-        '${DateTime.now().microsecondsSinceEpoch}-$tag-$_sortBy-$_ascending';
+        '${DateTime.now().microsecondsSinceEpoch}-${state.tag}-$_sortBy-$_ascending';
     state.streamId = streamId;
 
     state.streamSubscription =
         BridgeService.streamDownloadList(
           id: streamId,
-          offsetIndex: window.offsetIndex,
-          before: window.before,
-          after: window.after,
-          statuses: _statusStrings(statuses),
-          tag: tag,
+          offsetIndex: firstChunk * chunkSize,
+          before: 0,
+          after: (lastChunk - firstChunk + 1) * chunkSize - 1,
+          statuses: _statusStrings(state.statuses),
+          tag: state.tag,
           searchQuery: _searchQuery.isNotEmpty ? _searchQuery : null,
           sortBy: _sortBy,
           ascending: _ascending,
           categories: const [],
           interval: const Duration(milliseconds: 500),
+          revision: state.cache.revision,
         ).listen(
           _onDownloadListReceived,
           onError: (Object error, StackTrace stackTrace) {
-            if (!mounted) return;
+            if (!mounted || state.streamId != streamId) return;
             // Only authorization failures terminate the stream; block
             // reconnects until the credentials change.
             state.connecting = false;
@@ -289,7 +409,7 @@ class _DownloadPageState extends State<DownloadPage>
             debugPrint('Download list stream error: $error');
           },
           onDone: () {
-            if (!mounted) return;
+            if (!mounted || state.streamId != streamId) return;
             state.streamSubscription = null;
             state.connecting = false;
           },
@@ -333,8 +453,7 @@ class _DownloadPageState extends State<DownloadPage>
 
   void _toggleSelectAll(_DownloadListState state) {
     setState(() {
-      final loadedItems = state.items.whereType<DownloadItem>().toList();
-      final allIds = loadedItems.map((e) => e.id).toSet();
+      final allIds = state.cache.cachedItems.map((e) => e.id).toSet();
 
       if (state.selectedIds.containsAll(allIds) && allIds.isNotEmpty) {
         state.selectedIds.clear();
@@ -351,8 +470,7 @@ class _DownloadPageState extends State<DownloadPage>
   }
 
   void _cancelSelected(_DownloadListState state) {
-    final loadedItems = state.items.whereType<DownloadItem>().toList();
-    final selectedItems = loadedItems
+    final selectedItems = state.cache.cachedItems
         .where((item) => state.selectedIds.contains(item.id))
         .toList();
 
@@ -367,8 +485,7 @@ class _DownloadPageState extends State<DownloadPage>
   }
 
   Future<void> _deleteSelected(_DownloadListState state) async {
-    final loadedItems = state.items.whereType<DownloadItem>().toList();
-    final selectedItems = loadedItems
+    final selectedItems = state.cache.cachedItems
         .where((item) => state.selectedIds.contains(item.id))
         .toList();
 
@@ -398,22 +515,21 @@ class _DownloadPageState extends State<DownloadPage>
 
   void _resetList() {
     setState(() {
-      _activeState.items = [];
-      _activeState.totalCount = 0;
-      _activeState.isLoading = true;
-      _activeState.loadedStart = null;
-      _activeState.loadedEnd = null;
-      _activeState.requestedStart = null;
-      _activeState.requestedEnd = null;
-      _activeState.connecting = false;
-      _completedState.items = [];
-      _completedState.totalCount = 0;
-      _completedState.isLoading = true;
-      _completedState.loadedStart = null;
-      _completedState.loadedEnd = null;
-      _completedState.requestedStart = null;
-      _completedState.requestedEnd = null;
-      _completedState.connecting = false;
+      for (final state in [_activeState, _completedState]) {
+        state.streamSubscription?.cancel();
+        state.streamSubscription = null;
+        state.streamId = null;
+        state.windowStartChunk = null;
+        state.windowEndChunk = null;
+        state.connecting = false;
+        state.rangeDebounce?.cancel();
+        state.retryTimer?.cancel();
+        state.retryTimer = null;
+        state.chunkRetryAt.clear();
+        state.generation++;
+        state.cache.clear();
+        state.selectedIds.clear();
+      }
     });
     _startAllStreams();
   }
@@ -652,6 +768,10 @@ class _DownloadPageState extends State<DownloadPage>
                   emptyMessage: _searchQuery.isNotEmpty
                       ? "No results found"
                       : "No active downloads",
+                  onItemMissing: (index) => _requestChunk(
+                    _activeState,
+                    _activeState.cache.chunkOfIndex(index),
+                  ),
                   onToggleSelection: (id) => _toggleSelection(_activeState, id),
                   onToggleSelectAll: () => _toggleSelectAll(_activeState),
                   onCancelSelected: () => _cancelSelected(_activeState),
@@ -662,6 +782,10 @@ class _DownloadPageState extends State<DownloadPage>
                   emptyMessage: _searchQuery.isNotEmpty
                       ? "No results found"
                       : "No completed downloads",
+                  onItemMissing: (index) => _requestChunk(
+                    _completedState,
+                    _completedState.cache.chunkOfIndex(index),
+                  ),
                   onToggleSelection: (id) =>
                       _toggleSelection(_completedState, id),
                   onToggleSelectAll: () => _toggleSelectAll(_completedState),
@@ -692,6 +816,7 @@ class _DownloadPageState extends State<DownloadPage>
 class _DownloadListTab extends StatefulWidget {
   final _DownloadListState state;
   final String emptyMessage;
+  final void Function(int index) onItemMissing;
   final Function(String) onToggleSelection;
   final VoidCallback onToggleSelectAll;
   final VoidCallback onCancelSelected;
@@ -700,6 +825,7 @@ class _DownloadListTab extends StatefulWidget {
   const _DownloadListTab({
     required this.state,
     required this.emptyMessage,
+    required this.onItemMissing,
     required this.onToggleSelection,
     required this.onToggleSelectAll,
     required this.onCancelSelected,
@@ -723,16 +849,16 @@ class _DownloadListTabState extends State<_DownloadListTab>
     final state = widget.state;
 
     // Determine if all loaded items are selected
-    final loadedItems = state.items.whereType<DownloadItem>().toList();
+    final loadedItems = state.cache.cachedItems.toList();
     final allIds = loadedItems.map((e) => e.id).toSet();
     final isAllSelected =
         loadedItems.isNotEmpty && state.selectedIds.containsAll(allIds);
 
     return Stack(
       children: [
-        if (state.isLoading && state.items.isEmpty)
+        if (state.connecting && state.cache.totalCount == 0)
           const Center(child: CircularProgressIndicator())
-        else if (state.items.isEmpty)
+        else if (state.cache.totalCount == 0)
           Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -756,12 +882,13 @@ class _DownloadListTabState extends State<_DownloadListTab>
               top: AppTheme.spaceSM,
               bottom: 100, // Add padding for floating menu
             ),
-            itemCount: state.items.length,
+            itemCount: state.cache.totalCount,
             itemBuilder: (context, index) {
-              final item = state.items[index];
+              final item = state.cache.itemAt(index);
 
               if (item == null) {
-                // Placeholder for unloaded items
+                // Placeholder for a chunk that has not arrived yet.
+                widget.onItemMissing(index);
                 return SizedBox(
                   height: 80,
                   child: Center(

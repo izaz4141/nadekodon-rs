@@ -17,6 +17,7 @@ mixin DownloadRinfApi {
     int? sortBy,
     bool? ascending,
     List<String> categories = const [],
+    String? revision,
   }) async {
     final requestId = id ?? newSignalId();
     return awaitRustPush<DownloadList>(
@@ -33,6 +34,7 @@ mixin DownloadRinfApi {
         sortBy: sortBy,
         ascending: ascending,
         categories: categories,
+        revision: revision,
       ).sendSignalToRust(),
     );
   }
@@ -55,9 +57,11 @@ mixin DownloadRinfApi {
     bool? ascending,
     List<String> categories = const [],
     Duration interval = const Duration(milliseconds: 500),
+    String? revision,
   }) {
     final streamId = id ?? newSignalId();
     var cancelled = false;
+    var knownRevision = revision;
     Timer? delayTimer;
     Completer<void>? delayCompleter;
     late final StreamController<DownloadList> controller;
@@ -97,9 +101,13 @@ mixin DownloadRinfApi {
             sortBy: sortBy,
             ascending: ascending,
             categories: categories,
+            revision: knownRevision,
           );
           if (cancelled) return;
-          if (list != null) controller.add(list.copyWith(id: streamId));
+          if (list != null) {
+            if (list.revision.isNotEmpty) knownRevision = list.revision;
+            controller.add(list.copyWith(id: streamId));
+          }
         } catch (error, stackTrace) {
           if (cancelled) return;
           cancelled = true;

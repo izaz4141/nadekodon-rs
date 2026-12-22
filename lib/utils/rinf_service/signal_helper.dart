@@ -12,7 +12,12 @@ typedef UrlQueryOutput = QueryUrlResponse;
 typedef YtdlQueryOutput = QueryYtdlResponse;
 typedef CategoriesOutput = GetCategoriesResponse;
 
-String newSignalId() => DateTime.now().microsecondsSinceEpoch.toString();
+String newSignalId() {
+  _signalCounter++;
+  return '${DateTime.now().microsecondsSinceEpoch}-$_signalCounter';
+}
+
+int _signalCounter = 0;
 
 /// Sends a request to Rust and waits for the matching response signal.
 ///
