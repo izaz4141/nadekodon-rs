@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -53,6 +54,7 @@ class SettingsManager {
   static final serverHost = ValueNotifier<String>('127.0.0.1');
   static final serverPort = ValueNotifier<int>(8080);
   static final username = ValueNotifier<String>('admin');
+  static final activeAccount = ValueNotifier<String>('');
 
   static final accounts = ValueNotifier<List<Account>>([]);
   static final Map<ValueNotifier, VoidCallback> _autoSaveListeners = {};
@@ -136,6 +138,7 @@ class SettingsManager {
     _SettingBinding('custom_color', customColor, decode: _decodeColor),
     _SettingBinding('check_nightly', checkNightly),
     _SettingBinding('require_login', requireLogin),
+    _SettingBinding('active_account', activeAccount),
     _SettingBinding(
       'accounts',
       accounts,
@@ -302,8 +305,82 @@ class SettingsManager {
       await saveAll();
     }
 
+    if (isRemote || activeAccount.value.isNotEmpty) {
+      final hadRemote = isRemote || _findMarkedAccount() != null;
+      if (await _restoreRemoteSession()) {
+        await loadFromBackend();
+      } else if (hadRemote) {
+        requireLogin.value = true;
+      }
+    }
+
     await attachAutoSave();
     SpeedScheduler.init();
+  }
+
+  static String _accountMarker(Account account) => jsonEncode({
+    'host': account.host,
+    'port': account.port,
+    'username': account.username,
+  });
+
+  static Account? _findMarkedAccount() {
+    final marker = activeAccount.value;
+    if (marker.isEmpty) return null;
+    try {
+      final data = jsonDecode(marker);
+      if (data is! Map) return null;
+      final host = data['host'] as String?;
+      final port = (data['port'] as num?)?.toInt();
+      final username = data['username'] as String?;
+      for (final account in accounts.value) {
+        if (account.host == host &&
+            account.port == port &&
+            account.username == username) {
+          return account;
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    return null;
+  }
+
+  static Future<bool> _restoreRemoteSession() async {
+    Account? match = _findMarkedAccount();
+    if (match == null && isRemote) {
+      final host = serverHost.value.trim().replaceFirst(RegExp(r'/+$'), '');
+      final port = serverPort.value;
+      for (final account in accounts.value) {
+        final accountHost = account.host.trim().replaceFirst(
+          RegExp(r'/+$'),
+          '',
+        );
+        if (accountHost == host && account.port == port) {
+          match = account;
+          break;
+        }
+      }
+    }
+    if (match == null) {
+      if (activeAccount.value.isNotEmpty) {
+        activeAccount.value = '';
+        saveChanged('active_account', '');
+      }
+      return false;
+    }
+    serverHost.value = match.host;
+    serverPort.value = match.port;
+    username.value = match.username;
+    _currentAccount = match;
+    final outcome = await signInStoredAccount(match);
+    if (outcome != StoredSignInOutcome.success) return false;
+    final marker = _accountMarker(match);
+    if (activeAccount.value != marker) {
+      activeAccount.value = marker;
+      saveChanged('active_account', marker);
+    }
+    return true;
   }
 
   static Future<void> _loadLocalSettings() async {
@@ -320,7 +397,12 @@ class SettingsManager {
     bool fromBackend = false,
   }) async {
     for (final binding in _bindings) {
-      if (fromBackend && isDevicePath(binding.path)) continue;
+      if (fromBackend &&
+          (isDevicePath(binding.path) ||
+              binding.path == 'server_host' ||
+              binding.path == 'server_port')) {
+        continue;
+      }
       if (!json.containsKey(binding.path)) continue;
       var raw = json[binding.path];
       if (binding.path == 'retreat_to_tray' && kIsWeb) raw = false;
@@ -467,8 +549,24 @@ class SettingsManager {
     unawaited(BridgeService.saveSettings({'speed_limit': value}));
   }
 
-  static Future<void> regenerateApiKey() async {
-    await BridgeService.regenerateApiKey();
+  static Future<bool> regenerateApiKey() async {
+    final success = await BridgeService.regenerateApiKey();
+    if (!success) return false;
+    if (!kIsWeb && isRemote) {
+      final account = _currentAccount;
+      if (account != null) {
+        final key = await BridgeService.getApiKey();
+        if (key != null && key.isNotEmpty) {
+          await BridgeService.updateStoredAccountApiKey(
+            host: account.host,
+            port: account.port,
+            username: account.username,
+            apiKey: key,
+          );
+        }
+      }
+    }
+    return true;
   }
 
   static Future<void> restartServer() async {
@@ -616,6 +714,8 @@ class SettingsManager {
     final outcome = await signInStoredAccount(account, epoch: epoch);
     if (outcome != StoredSignInOutcome.success) return;
     if (!isCurrentSession(epoch)) return;
+    activeAccount.value = _accountMarker(account);
+    saveChanged('active_account', activeAccount.value);
     await loadFromBackend();
     if (!isCurrentSession(epoch)) return;
     await attachAutoSave();
@@ -642,6 +742,9 @@ class SettingsManager {
     } else {
       await applyDefaultSettings();
     }
+    activeAccount.value = '';
+    saveChanged('active_account', '');
+    await flushPendingSaves();
     await attachAutoSave();
     BridgeService.isOnline.value = false;
     BridgeService.serverVersion.value = null;

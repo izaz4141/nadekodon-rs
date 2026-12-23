@@ -12,9 +12,10 @@ use uuid::Uuid;
 
 use crate::secret;
 use crate::signals::auth::{
-    AddAccountRequest, AddAccountResponse, Login, LoginResult, RegenerateApiKeyRequest,
-    RegenerateApiKeyResponse, RemoveAccountRequest, RemoveAccountResponse, SignInStoredAccount,
-    SignInStoredAccountResult, TestLoginRequest, TestLoginResponse, UpdateCredentialsRequest,
+    AddAccountRequest, AddAccountResponse, GetApiKeyRequest, GetApiKeyResponse, Login, LoginResult,
+    RegenerateApiKeyRequest, RegenerateApiKeyResponse, RemoveAccountRequest, RemoveAccountResponse,
+    SignInStoredAccount, SignInStoredAccountResult, TestLoginRequest, TestLoginResponse,
+    UpdateAccountApiKeyRequest, UpdateAccountApiKeyResponse, UpdateCredentialsRequest,
     UpdateCredentialsResponse,
 };
 use crate::utils::{logger, master_key_or_log};
@@ -31,6 +32,29 @@ struct SessionTokens {
     refresh_token: String,
     #[serde(default)]
     refresh_expires_in: u64,
+    #[serde(default)]
+    username: String,
+}
+
+struct RemoteError {
+    message: String,
+    unauthorized: bool,
+}
+
+impl RemoteError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            unauthorized: false,
+        }
+    }
+
+    fn unauthorized() -> Self {
+        Self {
+            message: "Invalid credentials".to_string(),
+            unauthorized: true,
+        }
+    }
 }
 
 fn base_url(host: &str, port: u16) -> String {
@@ -49,6 +73,10 @@ fn token_url(host: &str, port: u16) -> String {
 
 fn login_url(host: &str, port: u16) -> String {
     format!("{}/api/nadeko/auth/login", base_url(host, port))
+}
+
+fn api_key_url(host: &str, port: u16) -> String {
+    format!("{}/api/nadeko/auth/api-key", base_url(host, port))
 }
 
 fn bare_host(host: &str) -> &str {
@@ -101,9 +129,10 @@ fn find_stored_account(
     let api_key = account
         .get("api_key")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(normalize_secret)
         .filter(|key| !key.is_empty())
-        .ok_or_else(|| "Saved account has no stored credential".to_string())?;
+        .ok_or_else(|| "Saved account has no stored API key".to_string())?
+        .to_string();
 
     let label = account
         .get("label")
@@ -113,7 +142,7 @@ fn find_stored_account(
         .to_string();
 
     Ok(StoredAccount {
-        api_key: api_key.to_string(),
+        api_key,
         username: account
             .get("username")
             .and_then(Value::as_str)
@@ -155,32 +184,97 @@ fn simple_account_failure(id: String, error: String) -> AddAccountResponse {
     }
 }
 
-async fn verify_login(
+async fn parse_session_response(
+    response: Result<reqwest::Response, reqwest::Error>,
+    action: &str,
+) -> Result<SessionTokens, RemoteError> {
+    let response = response.map_err(|e| RemoteError::other(format!("Connection failed: {e}")))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(RemoteError::unauthorized());
+    }
+    if !status.is_success() {
+        return Err(RemoteError::other(format!("{action} failed: {status}")));
+    }
+    response
+        .json::<SessionTokens>()
+        .await
+        .map_err(|e| RemoteError::other(format!("Invalid token response: {e}")))
+}
+
+async fn login_session(
     context: &AppContext,
     host: &str,
     port: u16,
     username: &str,
     password: &str,
-) -> Result<(), String> {
+) -> Result<SessionTokens, RemoteError> {
     let response = context
         .client()
         .post(login_url(host, port))
         .basic_auth(username, Some(password))
         .timeout(REQUEST_TIMEOUT)
         .send()
-        .await
-        .map_err(|e| format!("Connection failed: {e}"))?;
+        .await;
+    parse_session_response(response, "Login").await
+}
 
+async fn exchange_api_key(
+    context: &AppContext,
+    host: &str,
+    port: u16,
+    api_key: &str,
+) -> Result<SessionTokens, RemoteError> {
+    let response = context
+        .client()
+        .post(token_url(host, port))
+        .header("X-API-Key", api_key)
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await;
+    parse_session_response(response, "Token exchange").await
+}
+
+#[derive(Deserialize)]
+struct ApiKeyPayload {
+    api_key: String,
+}
+
+async fn fetch_api_key(
+    context: &AppContext,
+    host: &str,
+    port: u16,
+    session: &SessionTokens,
+) -> Result<String, RemoteError> {
+    let response = context
+        .client()
+        .get(api_key_url(host, port))
+        .header("Cookie", format!("nadekodon_jwt={}", session.access_token))
+        .header("X-CSRF-TOKEN", &session.csrf_token)
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| RemoteError::other(format!("Connection failed: {e}")))?;
     let status = response.status();
-    if status.is_success() {
-        Ok(())
-    } else if status == reqwest::StatusCode::UNAUTHORIZED
-        || status == reqwest::StatusCode::FORBIDDEN
-    {
-        Err("Invalid credentials".to_string())
-    } else {
-        Err(format!("Login failed: {status}"))
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(RemoteError::unauthorized());
     }
+    if !status.is_success() {
+        return Err(RemoteError::other(format!(
+            "API key request failed: {status}"
+        )));
+    }
+    let payload = response
+        .json::<ApiKeyPayload>()
+        .await
+        .map_err(|e| RemoteError::other(format!("Invalid API key response: {e}")))?;
+    let key = normalize_secret(&payload.api_key);
+    if key.is_empty() || core_config::is_unusable_api_key(key) {
+        return Err(RemoteError::other(
+            "Server API key is unavailable".to_string(),
+        ));
+    }
+    Ok(key.to_string())
 }
 
 pub async fn handle_login(context: Arc<AppContext>) {
@@ -260,55 +354,17 @@ pub async fn handle_sign_in_stored_account(context: Arc<AppContext>) {
             }
         };
 
-        let url = token_url(&msg.host, msg.port);
-        let response = context
-            .client()
-            .post(url)
-            .header("X-API-Key", &account.api_key)
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await;
-
-        let tokens = match response {
-            Ok(response) if response.status().is_success() => {
-                match response.json::<SessionTokens>().await {
-                    Ok(tokens) => tokens,
-                    Err(e) => {
-                        failure(
-                            msg.id,
-                            msg.host,
-                            account.username,
-                            account.label,
-                            format!("Invalid token response: {e}"),
-                            false,
-                        )
-                        .send_signal_to_dart();
-                        continue;
-                    }
-                }
-            }
-            Ok(response) => {
-                let status = response.status();
+        let tokens = exchange_api_key(&context, &msg.host, msg.port, &account.api_key).await;
+        let tokens = match tokens {
+            Ok(tokens) => tokens,
+            Err(error) => {
                 failure(
                     msg.id,
                     msg.host,
                     account.username,
                     account.label,
-                    format!("Token exchange failed: {status}"),
-                    status == reqwest::StatusCode::UNAUTHORIZED
-                        || status == reqwest::StatusCode::FORBIDDEN,
-                )
-                .send_signal_to_dart();
-                continue;
-            }
-            Err(e) => {
-                failure(
-                    msg.id,
-                    msg.host,
-                    account.username,
-                    account.label,
-                    format!("Token exchange failed: {e}"),
-                    false,
+                    error.message,
+                    error.unauthorized,
                 )
                 .send_signal_to_dart();
                 continue;
@@ -336,17 +392,25 @@ pub async fn handle_test_login(context: Arc<AppContext>) {
     let receiver = TestLoginRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
-        let result = verify_login(
-            &context,
-            &msg.host,
-            msg.port,
-            &msg.username,
-            msg.password.as_str(),
-        )
-        .await;
+        let manual_key = msg.api_key.as_str().trim();
+        let result = if manual_key.is_empty() {
+            login_session(
+                &context,
+                &msg.host,
+                msg.port,
+                &msg.username,
+                msg.password.as_str(),
+            )
+            .await
+            .map(|_| ())
+        } else {
+            exchange_api_key(&context, &msg.host, msg.port, manual_key)
+                .await
+                .map(|_| ())
+        };
         let (success, error) = match result {
             Ok(()) => (true, None),
-            Err(error) => (false, Some(error)),
+            Err(error) => (false, Some(error.message)),
         };
         TestLoginResponse {
             id: msg.id,
@@ -361,16 +425,43 @@ pub async fn handle_add_account(context: Arc<AppContext>) {
     let receiver = AddAccountRequest::get_dart_signal_receiver();
     while let Some(signal_pack) = receiver.recv().await {
         let msg = signal_pack.message;
-        if let Err(error) = verify_login(
-            &context,
-            &msg.host,
-            msg.port,
-            &msg.username,
-            msg.password.as_str(),
-        )
-        .await
-        {
-            simple_account_failure(msg.id, error).send_signal_to_dart();
+        let manual_key = msg.api_key.as_str().trim().to_string();
+        let supplied_username = msg.username.trim().to_string();
+        let tokens = if manual_key.is_empty() {
+            if supplied_username.is_empty() {
+                simple_account_failure(msg.id, "Username is required".to_string())
+                    .send_signal_to_dart();
+                continue;
+            }
+            login_session(
+                &context,
+                &msg.host,
+                msg.port,
+                &supplied_username,
+                msg.password.as_str(),
+            )
+            .await
+        } else {
+            exchange_api_key(&context, &msg.host, msg.port, &manual_key).await
+        };
+        let tokens = match tokens {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                simple_account_failure(msg.id, error.message).send_signal_to_dart();
+                continue;
+            }
+        };
+        let username = if tokens.username.trim().is_empty() {
+            supplied_username
+        } else {
+            tokens.username.trim().to_string()
+        };
+        if username.is_empty() {
+            simple_account_failure(
+                msg.id,
+                "Could not determine the account username".to_string(),
+            )
+            .send_signal_to_dart();
             continue;
         }
 
@@ -391,28 +482,33 @@ pub async fn handle_add_account(context: Arc<AppContext>) {
             .and_then(|port| u16::try_from(port).ok())
             .unwrap_or(8080);
         let local = is_local_host(bare_host(&msg.host)) && configured_port == msg.port;
-        if !local {
-            simple_account_failure(
-                msg.id,
-                "Cannot retrieve an API key from a remote server".to_string(),
-            )
-            .send_signal_to_dart();
-            continue;
-        }
-
-        let api_key = cfg
+        let local_api_key = cfg
             .value
             .get("server_api_key")
             .and_then(Value::as_str)
-            .map(str::trim)
+            .map(normalize_secret)
             .filter(|key| !key.is_empty() && !core_config::is_unusable_api_key(key))
             .map(str::to_string);
-        let Some(api_key) = api_key else {
-            simple_account_failure(msg.id, "Server API key is unavailable".to_string())
-                .send_signal_to_dart();
-            continue;
-        };
         drop(cfg);
+
+        let api_key = if local {
+            let Some(key) = local_api_key else {
+                simple_account_failure(msg.id, "Server API key is unavailable".to_string())
+                    .send_signal_to_dart();
+                continue;
+            };
+            key
+        } else if !manual_key.is_empty() {
+            manual_key
+        } else {
+            match fetch_api_key(&context, &msg.host, msg.port, &tokens).await {
+                Ok(key) => key,
+                Err(error) => {
+                    simple_account_failure(msg.id, error.message).send_signal_to_dart();
+                    continue;
+                }
+            }
+        };
 
         let label = if msg.label.trim().is_empty() {
             msg.host.clone()
@@ -430,14 +526,14 @@ pub async fn handle_add_account(context: Arc<AppContext>) {
         let entry = json!({
             "host": msg.host,
             "port": msg.port,
-            "username": msg.username,
+            "username": username,
             "label": label,
             "api_key": api_key,
         });
         if let Some(index) = accounts.iter().position(|account| {
             account.get("host").and_then(Value::as_str) == Some(msg.host.as_str())
                 && account.get("port").and_then(Value::as_u64) == Some(u64::from(msg.port))
-                && account.get("username").and_then(Value::as_str) == Some(msg.username.as_str())
+                && account.get("username").and_then(Value::as_str) == Some(username.as_str())
         }) {
             accounts[index] = entry;
         } else {
@@ -614,20 +710,52 @@ pub async fn handle_regenerate_api_key(context: Arc<AppContext>) {
             .send_signal_to_dart();
             continue;
         }
-        if !context.cfg().await.writable {
-            RegenerateApiKeyResponse {
-                id: msg.id,
-                success: false,
-                error: Some("Config is read-only".to_string()),
+        let (configured_port, mut accounts) = {
+            let cfg = context.cfg().await;
+            if !cfg.writable {
+                RegenerateApiKeyResponse {
+                    id: msg.id,
+                    success: false,
+                    error: Some("Config is read-only".to_string()),
+                }
+                .send_signal_to_dart();
+                continue;
             }
-            .send_signal_to_dart();
-            continue;
-        }
+            let configured_port = cfg
+                .value
+                .get("server_port")
+                .and_then(Value::as_u64)
+                .and_then(|port| u16::try_from(port).ok())
+                .unwrap_or(8080);
+            let accounts = cfg
+                .value
+                .get("accounts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            (configured_port, accounts)
+        };
         let key = Uuid::new_v4().to_string();
-        match context
-            .update_config(&json!({ "server_api_key": key }))
-            .await
-        {
+        for account in &mut accounts {
+            let host = account
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let port = account
+                .get("port")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            if is_local_host(bare_host(host))
+                && port == u64::from(configured_port)
+                && let Some(map) = account.as_object_mut()
+            {
+                map.insert("api_key".to_string(), Value::String(key.clone()));
+            }
+        }
+        let mut patch = serde_json::Map::new();
+        patch.insert("server_api_key".to_string(), Value::String(key));
+        patch.insert("accounts".to_string(), Value::Array(accounts));
+        match context.update_config(&Value::Object(patch)).await {
             Ok(()) => RegenerateApiKeyResponse {
                 id: msg.id,
                 success: true,
@@ -635,6 +763,136 @@ pub async fn handle_regenerate_api_key(context: Arc<AppContext>) {
             }
             .send_signal_to_dart(),
             Err(e) => RegenerateApiKeyResponse {
+                id: msg.id,
+                success: false,
+                error: Some(e.to_string()),
+            }
+            .send_signal_to_dart(),
+        }
+    }
+}
+
+pub async fn handle_get_api_key(context: Arc<AppContext>) {
+    let receiver = GetApiKeyRequest::get_dart_signal_receiver();
+    while let Some(signal_pack) = receiver.recv().await {
+        let msg = signal_pack.message;
+        if !context.is_config_loaded().await {
+            GetApiKeyResponse {
+                id: msg.id,
+                success: false,
+                api_key: secret::String::default(),
+                error: Some("Config is not initialized".to_string()),
+            }
+            .send_signal_to_dart();
+            continue;
+        }
+        let cfg = context.cfg().await;
+        let key = cfg
+            .value
+            .get("server_api_key")
+            .and_then(Value::as_str)
+            .map(normalize_secret)
+            .filter(|key| !key.is_empty() && !core_config::is_unusable_api_key(key))
+            .map(str::to_string);
+        drop(cfg);
+        match key {
+            Some(key) => GetApiKeyResponse {
+                id: msg.id,
+                success: true,
+                api_key: key.into(),
+                error: None,
+            }
+            .send_signal_to_dart(),
+            None => GetApiKeyResponse {
+                id: msg.id,
+                success: false,
+                api_key: secret::String::default(),
+                error: Some("API key is unavailable".to_string()),
+            }
+            .send_signal_to_dart(),
+        }
+    }
+}
+
+pub async fn handle_update_account_api_key(context: Arc<AppContext>) {
+    let receiver = UpdateAccountApiKeyRequest::get_dart_signal_receiver();
+    while let Some(signal_pack) = receiver.recv().await {
+        let msg = signal_pack.message;
+        let key = msg.api_key.as_str().trim().to_string();
+        if key.is_empty() {
+            UpdateAccountApiKeyResponse {
+                id: msg.id,
+                success: false,
+                error: Some("API key cannot be empty".to_string()),
+            }
+            .send_signal_to_dart();
+            continue;
+        }
+        if !context.is_config_loaded().await {
+            UpdateAccountApiKeyResponse {
+                id: msg.id,
+                success: false,
+                error: Some("Config is not initialized".to_string()),
+            }
+            .send_signal_to_dart();
+            continue;
+        }
+        let cfg = context.cfg().await;
+        if !cfg.writable {
+            UpdateAccountApiKeyResponse {
+                id: msg.id,
+                success: false,
+                error: Some("Config is read-only".to_string()),
+            }
+            .send_signal_to_dart();
+            continue;
+        }
+        let mut accounts = cfg
+            .value
+            .get("accounts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        drop(cfg);
+        let host = msg.host.trim().trim_end_matches('/');
+        let found = accounts.iter_mut().any(|account| {
+            let stored_host = account
+                .get("host")
+                .and_then(Value::as_str)
+                .map(|value| value.trim().trim_end_matches('/'))
+                .unwrap_or_default();
+            let matches = stored_host == host
+                && account.get("port").and_then(Value::as_u64) == Some(u64::from(msg.port))
+                && account.get("username").and_then(Value::as_str) == Some(msg.username.as_str());
+            if !matches {
+                return false;
+            }
+            let Some(map) = account.as_object_mut() else {
+                return false;
+            };
+            map.insert("api_key".to_string(), Value::String(key.clone()));
+            true
+        });
+        if !found {
+            UpdateAccountApiKeyResponse {
+                id: msg.id,
+                success: false,
+                error: Some("Saved account not found".to_string()),
+            }
+            .send_signal_to_dart();
+            continue;
+        }
+        match context
+            .update_config(&json!({ "accounts": accounts }))
+            .await
+        {
+            Ok(()) => UpdateAccountApiKeyResponse {
+                id: msg.id,
+                success: true,
+                error: None,
+            }
+            .send_signal_to_dart(),
+            Err(e) => UpdateAccountApiKeyResponse {
                 id: msg.id,
                 success: false,
                 error: Some(e.to_string()),

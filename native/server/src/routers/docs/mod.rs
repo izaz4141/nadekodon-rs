@@ -15,6 +15,7 @@ use security::SecurityModifier;
         crate::routers::nadeko::auth::refresh::handle_refresh,
         crate::routers::nadeko::auth::logout::handle_logout,
         crate::routers::nadeko::auth::api::handle_generate_api,
+        crate::routers::nadeko::auth::api::handle_get_api_key,
         crate::routers::nadeko::auth::token::handle_token,
         crate::routers::nadeko::auth::verify_password::handle_verify_password,
         crate::routers::nadeko::download::add::handle_add_download,
@@ -58,6 +59,8 @@ use security::SecurityModifier;
     components(
         schemas(
             nadekodon_core::signals::AuthResponse,
+            crate::routers::nadeko::auth::api::ApiKeyResponse,
+            crate::routers::nadeko::auth::token::TokenResponse,
             crate::utils::security::SessionResponse,
             nadekodon_core::signals::AddDownloadRequest,
             nadekodon_core::signals::AddDownloadResponse,

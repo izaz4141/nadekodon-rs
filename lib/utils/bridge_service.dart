@@ -189,6 +189,16 @@ class BridgeService {
 
   static Future<bool> restartServer() => impl.restartServer();
 
+  static Future<String?> getApiKey() async {
+    if (!kIsWeb && !PlatformService().isRemote) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        return local.getApiKey();
+      }
+    }
+    return impl.getApiKey();
+  }
+
   static Future<bool> regenerateApiKey() async {
     if (!kIsWeb && !PlatformService().isRemote) {
       final local = localImpl;
@@ -241,6 +251,7 @@ class BridgeService {
     required int port,
     required String username,
     required String password,
+    required String apiKey,
   }) async {
     if (!kIsWeb) {
       final local = localImpl;
@@ -250,6 +261,7 @@ class BridgeService {
           port: port,
           username: username,
           password: password,
+          apiKey: apiKey,
         );
         return result.success;
       }
@@ -259,6 +271,7 @@ class BridgeService {
       port: port,
       username: username,
       password: password,
+      apiKey: apiKey,
     );
   }
 
@@ -267,6 +280,7 @@ class BridgeService {
     required int port,
     required String username,
     required String password,
+    required String apiKey,
     required String label,
   }) async {
     if (!kIsWeb) {
@@ -277,6 +291,7 @@ class BridgeService {
           port: port,
           username: username,
           password: password,
+          apiKey: apiKey,
           label: label,
         );
         if (result.success) await SettingsManager.reloadConfig();
@@ -301,6 +316,26 @@ class BridgeService {
         );
         if (result.success) await SettingsManager.reloadConfig();
         return result;
+      }
+    }
+    return (success: false, error: 'Account management requires the hub');
+  }
+
+  static Future<({bool success, String? error})> updateStoredAccountApiKey({
+    required String host,
+    required int port,
+    required String username,
+    required String apiKey,
+  }) async {
+    if (!kIsWeb) {
+      final local = localImpl;
+      if (local is rinf_impl.RinfApiService) {
+        return local.updateAccountApiKeySignal(
+          host: host,
+          port: port,
+          username: username,
+          apiKey: apiKey,
+        );
       }
     }
     return (success: false, error: 'Account management requires the hub');

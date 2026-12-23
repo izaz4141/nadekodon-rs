@@ -61,14 +61,22 @@ class RinfApiService
     required int port,
     required String username,
     required String password,
+    required String apiKey,
   }) async {
     final result = await testLoginSignal(
       host: host,
       port: port,
       username: username,
       password: password,
+      apiKey: apiKey,
     );
     return result.success;
+  }
+
+  @override
+  Future<String?> getApiKey() async {
+    final result = await getApiKeySignal();
+    return result.success && result.apiKey.isNotEmpty ? result.apiKey : null;
   }
 
   @override

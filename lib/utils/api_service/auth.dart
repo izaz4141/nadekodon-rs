@@ -30,22 +30,31 @@ mixin AuthHttpApi {
     required int port,
     required String username,
     required String password,
+    required String apiKey,
   }) async {
     try {
-      final credentials = base64Encode(utf8.encode('$username:$password'));
       final base = host.contains('://') ? host : 'http://$host';
-      final response = await http.post(
-        Uri.parse(
-          '${base.replaceFirst(RegExp(r'/+$'), '')}:$port/api/nadeko/auth/login',
-        ),
-        headers: {'Authorization': 'Basic $credentials'},
-      );
+      final origin = '${base.replaceFirst(RegExp(r'/+$'), '')}:$port';
+      final response = apiKey.isNotEmpty
+          ? await http.post(
+              Uri.parse('$origin/api/nadeko/auth/token'),
+              headers: {'X-API-Key': apiKey},
+            )
+          : await http.post(
+              Uri.parse('$origin/api/nadeko/auth/login'),
+              headers: {
+                'Authorization':
+                    'Basic ${base64Encode(utf8.encode('$username:$password'))}',
+              },
+            );
       return response.statusCode == 200;
     } catch (e) {
       log('Test login error: $e', level: LogLevel.error);
     }
     return false;
   }
+
+  Future<String?> getApiKey() => HttpTransport.getApiKey();
 
   Future<bool> regenerateApiKey() => HttpTransport.regenerateApiKey();
 

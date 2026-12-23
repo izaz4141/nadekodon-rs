@@ -40,6 +40,10 @@ async fn main() {
     spawn(utils::security::handle_remove_account(context.clone()));
     spawn(utils::security::handle_update_credentials(context.clone()));
     spawn(utils::security::handle_regenerate_api_key(context.clone()));
+    spawn(utils::security::handle_get_api_key(context.clone()));
+    spawn(utils::security::handle_update_account_api_key(
+        context.clone(),
+    ));
 
     spawn(downloader::query_url_info(context.client().clone()));
     spawn(downloader::handle_add_download_requests(context.clone()));

@@ -550,6 +550,26 @@ class HttpTransport {
     return false;
   }
 
+  static Future<String?> getApiKey() async {
+    try {
+      final response = await get('/api/nadeko/auth/api-key');
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map<String, dynamic>) {
+          final key = data['api_key'] as String? ?? '';
+          return key.isEmpty ? null : key;
+        }
+      }
+      log(
+        'Get API-Key failed: ${response.statusCode} ${response.body}',
+        level: LogLevel.error,
+      );
+    } catch (e) {
+      log('Get API-Key failed: $e', level: LogLevel.error);
+    }
+    return null;
+  }
+
   static Future<Map<String, dynamic>?> getSettings() async {
     try {
       final response = await get('/api/nadeko/system/settings');

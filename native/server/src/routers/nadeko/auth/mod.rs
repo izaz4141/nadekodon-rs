@@ -28,6 +28,7 @@ pub fn create_auth_router(state: SharedState) -> Router<SharedState> {
         .layer(state.rate_limiters.auth_layer());
 
     let protected_router = Router::new()
+        .route("/api-key", get(handle_get_api_key))
         .route("/generate-api", get(handle_generate_api))
         .route("/token", post(handle_token))
         .route("/verify-password", post(handle_verify_password))

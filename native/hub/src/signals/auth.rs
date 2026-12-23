@@ -61,6 +61,7 @@ pub struct TestLoginRequest {
     pub port: u16,
     pub username: String,
     pub password: secret::String,
+    pub api_key: secret::String,
 }
 
 #[derive(Serialize, RustSignal)]
@@ -77,6 +78,7 @@ pub struct AddAccountRequest {
     pub port: u16,
     pub username: String,
     pub password: secret::String,
+    pub api_key: secret::String,
     pub label: String,
 }
 
@@ -125,6 +127,35 @@ pub struct RegenerateApiKeyRequest {
 
 #[derive(Serialize, RustSignal)]
 pub struct RegenerateApiKeyResponse {
+    pub id: String,
+    pub success: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, DartSignal)]
+pub struct GetApiKeyRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, RustSignal)]
+pub struct GetApiKeyResponse {
+    pub id: String,
+    pub success: bool,
+    pub api_key: secret::String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Deserialize, DartSignal)]
+pub struct UpdateAccountApiKeyRequest {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub api_key: secret::String,
+}
+
+#[derive(Serialize, RustSignal)]
+pub struct UpdateAccountApiKeyResponse {
     pub id: String,
     pub success: bool,
     pub error: Option<String>,

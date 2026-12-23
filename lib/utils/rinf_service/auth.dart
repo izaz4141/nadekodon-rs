@@ -94,6 +94,7 @@ mixin AuthRinfApi {
     required int port,
     required String username,
     required String password,
+    required String apiKey,
   }) async {
     final id = newSignalId();
     final signal = await awaitRustPush<TestLoginResponse>(
@@ -105,6 +106,7 @@ mixin AuthRinfApi {
         port: port,
         username: username,
         password: password,
+        apiKey: apiKey,
       ).sendSignalToRust(),
     );
     if (signal == null) {
@@ -118,6 +120,7 @@ mixin AuthRinfApi {
     required int port,
     required String username,
     required String password,
+    required String apiKey,
     required String label,
   }) async {
     final id = newSignalId();
@@ -130,6 +133,7 @@ mixin AuthRinfApi {
         port: port,
         username: username,
         password: password,
+        apiKey: apiKey,
         label: label,
       ).sendSignalToRust(),
     );
@@ -191,6 +195,48 @@ mixin AuthRinfApi {
       RegenerateApiKeyResponse.rustSignalStream,
       matches: (m) => m.id == id,
       send: () => RegenerateApiKeyRequest(id: id).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, error: 'hub did not respond');
+    }
+    return (success: signal.success, error: signal.error);
+  }
+
+  Future<({bool success, String apiKey, String? error})>
+  getApiKeySignal() async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<GetApiKeyResponse>(
+      GetApiKeyResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => GetApiKeyRequest(id: id).sendSignalToRust(),
+    );
+    if (signal == null) {
+      return (success: false, apiKey: '', error: 'hub did not respond');
+    }
+    return (
+      success: signal.success,
+      apiKey: signal.apiKey,
+      error: signal.error,
+    );
+  }
+
+  Future<({bool success, String? error})> updateAccountApiKeySignal({
+    required String host,
+    required int port,
+    required String username,
+    required String apiKey,
+  }) async {
+    final id = newSignalId();
+    final signal = await awaitRustPush<UpdateAccountApiKeyResponse>(
+      UpdateAccountApiKeyResponse.rustSignalStream,
+      matches: (m) => m.id == id,
+      send: () => UpdateAccountApiKeyRequest(
+        id: id,
+        host: host,
+        port: port,
+        username: username,
+        apiKey: apiKey,
+      ).sendSignalToRust(),
     );
     if (signal == null) {
       return (success: false, error: 'hub did not respond');

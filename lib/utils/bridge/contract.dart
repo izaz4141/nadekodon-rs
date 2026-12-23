@@ -19,7 +19,9 @@ abstract class ApiServiceContract {
     required int port,
     required String username,
     required String password,
+    required String apiKey,
   });
+  Future<String?> getApiKey();
   Future<bool> regenerateApiKey();
   Future<bool> changeCredentials({
     required String currentPassword,

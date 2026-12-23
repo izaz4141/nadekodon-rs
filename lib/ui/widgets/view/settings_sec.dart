@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nadeko_ui/nadeko_ui.dart'
     show
@@ -22,6 +23,9 @@ class SettingsSec extends StatefulWidget {
 class _SettingsSecState extends State<SettingsSec> {
   bool _isLocked = true;
   bool _isSaving = false;
+  bool _isObscuredApiKey = true;
+  bool _loadingApiKey = false;
+  String _apiKey = '';
 
   final _localRequireLogin = ValueNotifier<bool>(
     SettingsManager.requireLogin.value,
@@ -31,6 +35,32 @@ class _SettingsSecState extends State<SettingsSec> {
   final _localPassword = ValueNotifier<String>('');
 
   String _currentPassword = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadApiKey();
+  }
+
+  @override
+  void dispose() {
+    _localRequireLogin.dispose();
+    _localServerPort.dispose();
+    _localUsername.dispose();
+    _localPassword.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadApiKey() async {
+    if (_loadingApiKey) return;
+    _loadingApiKey = true;
+    final key = await BridgeService.getApiKey();
+    if (!mounted) return;
+    setState(() {
+      _apiKey = key ?? '';
+      _loadingApiKey = false;
+    });
+  }
 
   Future<void> _handleLockToggle() async {
     if (_isLocked) {
@@ -47,6 +77,7 @@ class _SettingsSecState extends State<SettingsSec> {
         setState(() {
           _isLocked = false;
         });
+        await _loadApiKey();
       }
     } else {
       setState(() {
@@ -108,12 +139,40 @@ class _SettingsSecState extends State<SettingsSec> {
   }
 
   Future<void> _regenerateApiKey() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Regenerate API Key?"),
+        content: const Text(
+          "Regenerating replaces the current API key. Other clients using "
+          "the old key will need to update.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text("Cancel"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text("Regenerate"),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
     setState(() {
       _isSaving = true;
     });
-    final success = await BridgeService.regenerateApiKey();
+    final success = await SettingsManager.regenerateApiKey();
+    if (!mounted) return;
+    final key = success ? await BridgeService.getApiKey() : null;
     if (!mounted) return;
     setState(() {
+      if (success) {
+        _apiKey = key ?? '';
+        _isObscuredApiKey = true;
+      }
       _isSaving = false;
     });
     AppSnackBar.show(
@@ -237,17 +296,61 @@ class _SettingsSecState extends State<SettingsSec> {
     ColorScheme colors,
     bool isEnabled,
   ) {
+    final apiKey = _apiKey;
+    final display = apiKey.isEmpty
+        ? (_loadingApiKey ? "Loading..." : "No API key available")
+        : _isObscuredApiKey
+        ? List.filled(apiKey.length, '•').join()
+        : apiKey;
     return ListTile(
       title: Text("API Key", style: textTheme.bodyMedium),
       subtitle: Text(
-        "Stored and managed by the server",
-        style: textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+        display,
+        style: textTheme.bodySmall?.copyWith(
+          color: colors.onSurfaceVariant,
+          fontFamily: 'monospace',
+        ),
       ),
-      trailing: IconButton(
-        icon: const Icon(Icons.refresh),
-        iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
-        tooltip: "Regenerate API Key",
-        onPressed: isEnabled && !_isSaving ? _regenerateApiKey : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            icon: Icon(
+              _isObscuredApiKey ? Icons.visibility : Icons.visibility_off,
+            ),
+            iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
+            tooltip: _isObscuredApiKey ? "Show API Key" : "Hide API Key",
+            onPressed: apiKey.isEmpty
+                ? null
+                : () {
+                    setState(() {
+                      _isObscuredApiKey = !_isObscuredApiKey;
+                    });
+                  },
+          ),
+          IconButton(
+            icon: const Icon(Icons.copy),
+            iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
+            tooltip: "Copy API Key",
+            onPressed: apiKey.isEmpty
+                ? null
+                : () async {
+                    await Clipboard.setData(ClipboardData(text: apiKey));
+                    if (!context.mounted) return;
+                    AppSnackBar.show(
+                      context,
+                      "API key copied",
+                      type: SnackType.success,
+                    );
+                  },
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            iconSize: AppTheme.iconMD * AppTheme.iconScale(context),
+            tooltip: "Regenerate API Key",
+            onPressed: isEnabled && !_isSaving ? _regenerateApiKey : null,
+          ),
+        ],
       ),
     );
   }

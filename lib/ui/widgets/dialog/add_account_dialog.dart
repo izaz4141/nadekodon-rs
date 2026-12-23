@@ -16,10 +16,12 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
   final _portCtrl = TextEditingController(text: '8080');
   final _usernameCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _apiKeyCtrl = TextEditingController();
   final _labelCtrl = TextEditingController();
 
   bool _isTesting = false;
   bool _isSaving = false;
+  bool _obscureApiKey = true;
   String? _testResult;
   bool _connectionSuccess = false;
 
@@ -29,6 +31,7 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
     _portCtrl.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
+    _apiKeyCtrl.dispose();
     _labelCtrl.dispose();
     super.dispose();
   }
@@ -139,7 +142,11 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
                     color: colors.onSurface,
                   ),
                 ),
-                validator: (v) => v?.isNotEmpty == true ? null : "Required",
+                validator: (v) =>
+                    _apiKeyCtrl.text.trim().isNotEmpty ||
+                        v?.trim().isNotEmpty == true
+                    ? null
+                    : "Required",
               ),
               const SizedBox(height: AppTheme.spaceSM),
               TextFormField(
@@ -153,7 +160,39 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
                   ),
                 ),
                 obscureText: true,
-                validator: (v) => v?.isNotEmpty == true ? null : "Required",
+                validator: (v) =>
+                    _apiKeyCtrl.text.trim().isNotEmpty || v?.isNotEmpty == true
+                    ? null
+                    : "Required",
+              ),
+              const SizedBox(height: AppTheme.spaceSM),
+              TextFormField(
+                controller: _apiKeyCtrl,
+                style: textTheme.bodyMedium,
+                decoration: InputDecoration(
+                  labelText: "API Key (Optional)",
+                  helperText: "Use instead of username and password",
+                  helperStyle: textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                  labelStyle: textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurface,
+                  ),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureApiKey ? Icons.visibility : Icons.visibility_off,
+                    ),
+                    tooltip: _obscureApiKey ? "Show API key" : "Hide API key",
+                    onPressed: () {
+                      setState(() {
+                        _obscureApiKey = !_obscureApiKey;
+                      });
+                    },
+                  ),
+                ),
+                obscureText: _obscureApiKey,
+                autocorrect: false,
+                enableSuggestions: false,
               ),
               const SizedBox(height: AppTheme.spaceSM),
               if (_testResult != null)
@@ -213,8 +252,9 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
 
     final host = '$_protocol${_hostCtrl.text}';
     final port = _portCtrl.text;
-    final username = _usernameCtrl.text;
+    final username = _usernameCtrl.text.trim();
     final password = _passwordCtrl.text;
+    final apiKey = _apiKeyCtrl.text.trim();
 
     try {
       final success = await BridgeService.testLogin(
@@ -222,6 +262,7 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
         port: int.parse(port),
         username: username,
         password: password,
+        apiKey: apiKey,
       );
 
       if (success) {
@@ -263,8 +304,9 @@ class _AddAccountDialogState extends State<AddAccountDialog> {
     final result = await BridgeService.addAccount(
       host: host,
       port: int.parse(_portCtrl.text),
-      username: _usernameCtrl.text,
+      username: _usernameCtrl.text.trim(),
       password: _passwordCtrl.text,
+      apiKey: _apiKeyCtrl.text.trim(),
       label: label,
     );
 

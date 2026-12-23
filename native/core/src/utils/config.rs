@@ -68,22 +68,17 @@ fn merge_accounts(current: &[Value], incoming: &[Value]) -> Vec<Value> {
     incoming
         .iter()
         .map(|account| {
-            let Some(prior) = retained_account(current, account) else {
-                return account.clone();
-            };
+            let mut merged = account.clone();
             let incoming_key = account.get("api_key").and_then(Value::as_str).unwrap_or("");
-            if !incoming_key.trim().is_empty() {
-                return account.clone();
-            }
-            let prior_key = prior.get("api_key").and_then(Value::as_str).unwrap_or("");
-            if prior_key.is_empty() {
-                return account.clone();
-            }
-            let mut account = account.clone();
-            if let Some(map) = account.as_object_mut() {
+            if incoming_key.trim().is_empty()
+                && let Some(prior) = retained_account(current, account)
+                && let Some(prior_key) = prior.get("api_key").and_then(Value::as_str)
+                && !prior_key.is_empty()
+                && let Some(map) = merged.as_object_mut()
+            {
                 map.insert("api_key".to_string(), Value::String(prior_key.to_string()));
             }
-            account
+            merged
         })
         .collect()
 }

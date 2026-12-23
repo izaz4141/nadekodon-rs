@@ -149,6 +149,11 @@ type = "bool"
 default = false
 scope = "global"
 
+[settings.active_account]
+type = "string"
+default = ""
+scope = "device"
+
 [settings.accounts]
 type = "array"
 item = "account"

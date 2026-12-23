@@ -6,10 +6,44 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum_extra::extract::CookieJar;
+use nadeko_core::config::normalize_secret;
 use nadekodon_core::signals::AuthResponse;
-use nadekodon_core::utils::logger;
+use nadekodon_core::utils::{config as core_config, logger};
+use serde::Serialize;
 use serde_json::json;
+use utoipa::ToSchema;
 use uuid::Uuid;
+
+#[derive(Serialize, ToSchema)]
+pub struct ApiKeyResponse {
+    pub api_key: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/nadeko/auth/api-key",
+    tags = ["nadeko.auth"],
+    security(("ApiKeyAuth" = [])),
+    responses(
+        (status = 200, description = "Current API key", body = ApiKeyResponse),
+        (status = 404, description = "API key is unavailable")
+    )
+)]
+pub async fn handle_get_api_key(State(state): State<SharedState>) -> impl IntoResponse {
+    let cfg = state.context.cfg().await;
+    let key = cfg
+        .value
+        .get("server_api_key")
+        .and_then(|value| value.as_str())
+        .map(normalize_secret)
+        .filter(|key| !key.is_empty() && !core_config::is_unusable_api_key(key))
+        .map(str::to_string);
+    drop(cfg);
+    match key {
+        Some(key) => Json(ApiKeyResponse { api_key: key }).into_response(),
+        None => json_error(StatusCode::NOT_FOUND, "API key is unavailable").into_response(),
+    }
+}
 
 #[utoipa::path(
     get,
