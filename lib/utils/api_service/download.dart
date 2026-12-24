@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:tuple/tuple.dart';
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 
 import 'http_client.dart';
@@ -500,6 +501,7 @@ mixin DownloadHttpApi {
     String? userAgent,
     String? referer,
     String? category,
+    List<Tuple2<String, String>>? headers,
   }) async {
     final payload = {
       'id': newSignalId(),
@@ -510,6 +512,10 @@ mixin DownloadHttpApi {
       'user_agent': userAgent,
       'referer': referer,
       'category': category,
+      if (headers != null)
+        'headers': [
+          for (final header in headers) [header.item1, header.item2],
+        ],
       if (videoFormat != null)
         'video_format': {
           'format_id': videoFormat.formatId,

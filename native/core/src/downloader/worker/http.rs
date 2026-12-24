@@ -22,19 +22,7 @@ use crate::downloader::worker::DownloadWorker;
 impl DownloadWorker {
     pub async fn fetch_head(&self, url: &str) -> Result<HeadData> {
         let client = self.client.clone();
-        let mut request_builder = client.head(url);
-        if let Some(cookie) = &self.cookie {
-            request_builder = request_builder.header(
-                reqwest::header::COOKIE,
-                reqwest::header::HeaderValue::from_str(cookie)?,
-            );
-        }
-        if let Some(ua) = &self.user_agent {
-            request_builder = request_builder.header(
-                reqwest::header::USER_AGENT,
-                reqwest::header::HeaderValue::from_str(ua)?,
-            );
-        }
+        let request_builder = self.apply_request_headers(client.head(url))?;
         let head = request_builder.send().await?;
         // let status = head.status();
 
@@ -221,19 +209,7 @@ impl DownloadWorker {
                 return Ok(());
             }
 
-            let mut request_builder = client.get(url);
-            if let Some(cookie) = &self.cookie {
-                request_builder = request_builder.header(
-                    reqwest::header::COOKIE,
-                    reqwest::header::HeaderValue::from_str(cookie)?,
-                );
-            }
-            if let Some(ua) = &self.user_agent {
-                request_builder = request_builder.header(
-                    reqwest::header::USER_AGENT,
-                    reqwest::header::HeaderValue::from_str(ua)?,
-                );
-            }
+            let mut request_builder = self.apply_request_headers(client.get(url))?;
             if accept_ranges {
                 let range = format!("bytes={}-{}", current_start, end);
                 request_builder = request_builder.header(RANGE, &range);

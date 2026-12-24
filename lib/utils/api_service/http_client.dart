@@ -28,6 +28,7 @@ class HttpTransport {
   static String _jwt = '';
   static String _csrfToken = '';
   static String _refreshToken = '';
+  static String _remoteApiKey = '';
   static DateTime? _accessExpiresAt;
   static DateTime? _refreshExpiresAt;
   static Timer? _refreshTimer;
@@ -42,6 +43,14 @@ class HttpTransport {
   static bool get isAuthenticated => _jwt.isNotEmpty;
   static String get sessionCookieHeader =>
       kIsWeb || _jwt.isEmpty ? '' : 'nadekodon_jwt=$_jwt';
+
+  static void setRemoteApiKey(String key) {
+    _remoteApiKey = key.trim();
+  }
+
+  static void clearRemoteApiKey() {
+    _remoteApiKey = '';
+  }
 
   static String get baseUrl {
     if (kIsWeb) {
@@ -62,12 +71,56 @@ class HttpTransport {
     return '$baseUrl/api/nadeko/utils/img?url=$encoded';
   }
 
+  static Future<Uint8List?> fetchImage(String externalUrl) async {
+    if (externalUrl.isEmpty) return null;
+    final target = Uri.tryParse(wrapImageUrl(externalUrl));
+    if (target == null) return null;
+    try {
+      final response = await _getUri(target);
+      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+        return response.bodyBytes;
+      }
+      log(
+        'Image fetch failed with HTTP ${response.statusCode}',
+        level: LogLevel.error,
+      );
+    } catch (e) {
+      log('Image fetch failed: $e', level: LogLevel.error);
+    }
+    return null;
+  }
+
+  static bool isSameServerOrigin(Uri uri) {
+    try {
+      final base = Uri.parse(baseUrl);
+      return uri.scheme == base.scheme &&
+          uri.host == base.host &&
+          uri.port == base.port;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool _isPublicPath(String path) {
+    return path == '/api/nadeko/auth/login' ||
+        path == '/api/nadeko/auth/refresh' ||
+        path == '/api/nadeko/auth/logout' ||
+        path == '/api/nadeko/system/status' ||
+        path == '/api/openapi.json' ||
+        path == '/api/docs' ||
+        path.startsWith('/api/docs/');
+  }
+
   static Map<String, String> _authHeaders({Map<String, String>? extra}) {
     final headers = <String, String>{};
     if (kIsWeb) {
       final csrf = IOServiceFactory.create().getCookie('nadekodon_csrf');
       if (csrf != null && csrf.isNotEmpty) {
         headers['X-CSRF-TOKEN'] = csrf;
+      }
+    } else if (SettingsManager.isRemote) {
+      if (_remoteApiKey.isNotEmpty) {
+        headers['X-API-Key'] = _remoteApiKey;
       }
     } else {
       if (_jwt.isNotEmpty) {
@@ -81,17 +134,22 @@ class HttpTransport {
     return headers;
   }
 
-  static Map<String, String> _headers({
-    Map<String, String>? extra,
-    String? contentType,
-  }) {
-    return {'Content-Type': ?contentType, ..._authHeaders(extra: extra)};
+  /// Auth headers for a target URI, scoped to the configured server origin.
+  /// Public routes and foreign origins receive no credentials.
+  static Map<String, String> headersFor(Uri uri, {Map<String, String>? extra}) {
+    final headers = <String, String>{};
+    if (isSameServerOrigin(uri) && !_isPublicPath(uri.path)) {
+      headers.addAll(_authHeaders());
+    }
+    if (extra != null) headers.addAll(extra);
+    return headers;
   }
 
   static bool _isAuthenticatedRequest(Map<String, String>? headers) {
     if (headers == null) return false;
     if (headers.containsKey('Authorization')) return false;
     return headers.containsKey('Cookie') ||
+        headers.containsKey('X-API-Key') ||
         headers.containsKey('X-Refresh-Token') ||
         headers.containsKey('X-CSRF-TOKEN');
   }
@@ -100,7 +158,8 @@ class HttpTransport {
     if (headers == null) return null;
     final extra = Map<String, String>.from(headers)
       ..remove('Cookie')
-      ..remove('X-CSRF-TOKEN');
+      ..remove('X-CSRF-TOKEN')
+      ..remove('X-API-Key');
     return {
       if (extra.containsKey('Content-Type'))
         'Content-Type': extra.remove('Content-Type')!,
@@ -127,8 +186,14 @@ class HttpTransport {
     String path, {
     Map<String, String>? headers,
   }) {
-    final url = Uri.parse('$baseUrl$path');
-    final merged = _authHeaders(extra: headers);
+    return _getUri(Uri.parse('$baseUrl$path'), headers: headers);
+  }
+
+  static Future<http.Response> _getUri(
+    Uri url, {
+    Map<String, String>? headers,
+  }) {
+    final merged = headersFor(url, extra: headers);
     return _authed((h) => http.get(url, headers: h), merged);
   }
 
@@ -138,7 +203,8 @@ class HttpTransport {
     Map<String, String>? headers,
   }) {
     final url = Uri.parse('$baseUrl$path');
-    final merged = _authHeaders(
+    final merged = headersFor(
+      url,
       extra: {
         if (body != null) 'Content-Type': 'application/json',
         ...?headers,
@@ -173,15 +239,19 @@ class HttpTransport {
     Future<void> pump({bool retry = true}) async {
       client = http.Client();
       try {
+        final url = Uri.parse('$baseUrl$path');
         final request = http.AbortableRequest(
           'POST',
-          Uri.parse('$baseUrl$path'),
+          url,
           abortTrigger: abort.future,
         );
         request.headers.addAll(
-          _headers(
-            extra: headers,
-            contentType: body != null ? 'application/json' : null,
+          headersFor(
+            url,
+            extra: {
+              if (body != null) 'Content-Type': 'application/json',
+              ...?headers,
+            },
           ),
         );
         if (body != null) request.body = jsonEncode(body);
@@ -282,7 +352,7 @@ class HttpTransport {
     final generation = _sessionGeneration;
     var unauthorized = false;
 
-    if (kIsWeb || _refreshToken.isNotEmpty) {
+    if (kIsWeb || (!SettingsManager.isRemote && _refreshToken.isNotEmpty)) {
       final headers = <String, String>{};
       if (_refreshToken.isNotEmpty) {
         headers['X-Refresh-Token'] = _refreshToken;
@@ -438,6 +508,7 @@ class HttpTransport {
     _csrfToken = '';
     if (!keepRefreshToken) {
       _refreshToken = '';
+      _remoteApiKey = '';
     }
     _accessExpiresAt = null;
     _refreshExpiresAt = null;
@@ -514,6 +585,7 @@ class HttpTransport {
     final revoked = await revokeSession();
     if (!SettingsManager.isCurrentSession(epoch)) return;
     clearAuth(keepRefreshToken: !revoked);
+    _remoteApiKey = '';
   }
 
   static Future<bool> verifyPassword(String password) async {
@@ -537,6 +609,26 @@ class HttpTransport {
     try {
       final response = await get('/api/nadeko/auth/generate-api');
       if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data is Map<String, dynamic>) {
+          _applySessionJson(data);
+        }
+        if (!kIsWeb && SettingsManager.isRemote && _jwt.isNotEmpty) {
+          final keyResponse = await http.get(
+            Uri.parse('$baseUrl/api/nadeko/auth/api-key'),
+            headers: {
+              'Cookie': 'nadekodon_jwt=$_jwt',
+              if (_csrfToken.isNotEmpty) 'X-CSRF-TOKEN': _csrfToken,
+            },
+          );
+          if (keyResponse.statusCode == 200) {
+            final keyData = jsonDecode(keyResponse.body);
+            if (keyData is Map<String, dynamic>) {
+              final key = keyData['api_key'] as String? ?? '';
+              if (key.isNotEmpty) setRemoteApiKey(key);
+            }
+          }
+        }
         await SettingsManager.loadFromBackend();
         return true;
       }

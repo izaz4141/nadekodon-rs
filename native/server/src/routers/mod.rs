@@ -33,7 +33,8 @@ pub fn create_router(state: SharedState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.auth.clone(),
             nadeko_server::auth::check_api_key,
-        ));
+        ))
+        .layer(state.rate_limiters.global_layer());
 
     Router::new()
         .nest("/api/v2", qbt_router)

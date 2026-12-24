@@ -166,7 +166,7 @@ pub async fn handle_add_download_requests(context: Arc<AppContext>) {
             url: request.url,
             filename: request.filename,
             user_agent: request.user_agent,
-            cookie: request.cookie,
+            cookie: request.cookie.map(Into::into),
             referer: request.referer,
         }
         .send_signal_to_dart();
@@ -180,9 +180,15 @@ pub async fn query_url_info(client: Client) {
         let core_query = csignals::QueryUrlRequest {
             id: data.id.clone(),
             url: data.url,
-            cookie: data.cookie,
+            cookie: data.cookie.map(Into::into),
             user_agent: data.user_agent,
             referer: data.referer,
+            headers: data.headers.map(|headers| {
+                headers
+                    .into_iter()
+                    .map(|(name, value)| (name, value.into()))
+                    .collect()
+            }),
         };
         if let Ok(u) = downloader::query_url_info_internal(client.clone(), core_query).await {
             if u.error {
@@ -235,10 +241,16 @@ pub async fn spawn_download_worker(context: Arc<AppContext>) {
             video_format,
             audio_format,
             is_ytdl: drequest.is_ytdl,
-            cookie: drequest.cookie,
+            cookie: drequest.cookie.map(Into::into),
             user_agent: drequest.user_agent,
             referer: drequest.referer,
             category: drequest.category,
+            headers: drequest.headers.map(|headers| {
+                headers
+                    .into_iter()
+                    .map(|(name, value)| (name, value.into()))
+                    .collect()
+            }),
         };
         match downloader::spawn_download_worker_internal(&manager, coredrequest).await {
             Ok(ids) => {

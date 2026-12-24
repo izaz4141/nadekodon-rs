@@ -121,13 +121,19 @@ pub async fn query_url_info_internal(
 ) -> Result<signals::QueryUrlResponse> {
     let id = data.id;
     let url = data.url;
-    let cookie = data.cookie;
+    let cookie = data.cookie.map(|value| value.into_inner());
     let user_agent = data.user_agent;
     let referer = data.referer;
+    let headers = data.headers.map(|headers| {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, value.into_inner()))
+            .collect()
+    });
 
     let result = tokio::time::timeout(
         Duration::from_secs(20),
-        get_url_info(client.clone(), &url, cookie, user_agent, referer),
+        get_url_info(client, &url, cookie, user_agent, referer, headers),
     )
     .await?;
 
@@ -222,6 +228,7 @@ pub async fn spawn_download_worker_internal(
                     None,
                     data.referer.clone(),
                     data.category.clone(),
+                    data.headers.clone(),
                 )
                 .await
             {
@@ -249,6 +256,7 @@ pub async fn spawn_download_worker_internal(
                     None,
                     data.referer.clone(),
                     data.category.clone(),
+                    data.headers.clone(),
                 )
                 .await
             {
@@ -409,6 +417,7 @@ pub async fn spawn_download_worker_internal(
                 data.user_agent,
                 data.referer,
                 data.category,
+                data.headers,
             )
             .await
         {

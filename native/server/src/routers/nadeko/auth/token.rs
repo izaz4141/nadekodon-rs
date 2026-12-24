@@ -5,16 +5,20 @@ use axum::Json;
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use nadeko_core::redacted::Redacted;
 use nadekodon_core::utils::logger;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct TokenResponse {
-    pub access_token: String,
-    pub csrf_token: String,
+    #[schema(value_type = String)]
+    pub access_token: Redacted<String>,
+    #[schema(value_type = String)]
+    pub csrf_token: Redacted<String>,
     pub expires_in: u64,
-    pub refresh_token: String,
+    #[schema(value_type = String)]
+    pub refresh_token: Redacted<String>,
     pub refresh_expires_in: u64,
     pub username: String,
 }
@@ -36,10 +40,10 @@ pub async fn handle_token(
 ) -> impl IntoResponse {
     match create_session_response(&state, &username).await {
         Ok(session) => Json(TokenResponse {
-            access_token: session.access_token.into_inner(),
-            csrf_token: session.csrf_token.into_inner(),
+            access_token: session.access_token,
+            csrf_token: session.csrf_token,
             expires_in: session.expires_in,
-            refresh_token: session.refresh_token.into_inner(),
+            refresh_token: session.refresh_token,
             refresh_expires_in: session.refresh_expires_in,
             username,
         })
@@ -52,5 +56,46 @@ pub async fn handle_token(
             )
             .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TokenResponse;
+    use nadeko_core::redacted::Redacted;
+
+    fn response() -> TokenResponse {
+        TokenResponse {
+            access_token: Redacted::new("access-s3cret".to_string()),
+            csrf_token: Redacted::new("csrf-s3cret".to_string()),
+            expires_in: 900,
+            refresh_token: Redacted::new("refresh-s3cret".to_string()),
+            refresh_expires_in: 1209600,
+            username: "alice".to_string(),
+        }
+    }
+
+    #[test]
+    fn token_response_debug_redacts_tokens() {
+        let debug = format!("{:?}", response());
+
+        assert!(!debug.contains("access-s3cret"));
+        assert!(!debug.contains("csrf-s3cret"));
+        assert!(!debug.contains("refresh-s3cret"));
+        assert!(debug.contains("Redacted(<redacted>)"));
+    }
+
+    #[test]
+    fn token_response_serialises_tokens_as_strings() {
+        let json = serde_json::to_value(response()).ok();
+
+        assert!(matches!(
+            json,
+            Some(value)
+                if value.get("access_token").and_then(|v| v.as_str()) == Some("access-s3cret")
+                    && value.get("csrf_token").and_then(|v| v.as_str()) == Some("csrf-s3cret")
+                    && value.get("refresh_token").and_then(|v| v.as_str())
+                        == Some("refresh-s3cret")
+        ));
     }
 }

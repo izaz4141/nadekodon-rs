@@ -557,6 +557,7 @@ class SettingsManager {
       if (account != null) {
         final key = await BridgeService.getApiKey();
         if (key != null && key.isNotEmpty) {
+          BridgeService.setRemoteApiKey(key);
           await BridgeService.updateStoredAccountApiKey(
             host: account.host,
             port: account.port,
@@ -690,6 +691,13 @@ class SettingsManager {
       refreshExpiresIn: result.refreshExpiresIn,
       installVersion: install,
     );
+    if (isRemote) {
+      if (result.apiKey.isNotEmpty) {
+        BridgeService.setRemoteApiKey(result.apiKey);
+      } else {
+        BridgeService.clearRemoteApiKey();
+      }
+    }
     _currentAccount = account;
     serverHost.value = account.host;
     serverPort.value = account.port;
@@ -734,6 +742,7 @@ class SettingsManager {
     await BridgeService.revokeSession();
     if (!isCurrentSession(epoch)) return;
     BridgeService.clearAuth();
+    BridgeService.clearRemoteApiKey();
     isLoggedIn.value = false;
     _currentAccount = null;
     final result = await BridgeService.initConfig();

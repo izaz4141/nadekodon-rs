@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:tuple/tuple.dart';
+
 import 'package:nadekodon/src/bindings/bindings.dart';
 
 import 'signal_helper.dart';
@@ -150,6 +152,7 @@ mixin DownloadRinfApi {
     String? userAgent,
     String? referer,
     String? category,
+    List<Tuple2<String, String>>? headers,
   }) async {
     final requestId = newSignalId();
     final result = await awaitRustPush<DoDownloadResponse>(
@@ -166,6 +169,7 @@ mixin DownloadRinfApi {
         userAgent: userAgent,
         referer: referer,
         category: category,
+        headers: headers,
       ).sendSignalToRust(),
     );
     return result != null && result.success ? result.downloadIds : null;

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:tuple/tuple.dart';
 
 import 'package:nadekodon/utils/api_service/api_service.dart' as http_impl;
 import 'package:nadekodon/utils/bridge/contract.dart';
@@ -69,6 +70,12 @@ class BridgeService {
   static String get sessionCookieHeader =>
       http_impl.HttpTransport.sessionCookieHeader;
 
+  static void setRemoteApiKey(String apiKey) =>
+      http_impl.HttpTransport.setRemoteApiKey(apiKey);
+
+  static void clearRemoteApiKey() =>
+      http_impl.HttpTransport.clearRemoteApiKey();
+
   static void applySession({
     required String accessToken,
     required String csrfToken,
@@ -98,8 +105,8 @@ class BridgeService {
 
   static String get baseUrl => impl.baseUrl;
 
-  static String wrapImageUrl(String externalUrl) =>
-      impl.wrapImageUrl(externalUrl);
+  static Future<Uint8List?> fetchImage(String externalUrl) =>
+      impl.fetchImage(externalUrl);
 
   static Stream<AddDownloadRequest> get addDownloadRequests =>
       impl.addDownloadRequests;
@@ -275,7 +282,7 @@ class BridgeService {
     );
   }
 
-  static Future<({bool success, String? error})> addAccount({
+  static Future<({bool success, String apiKey, String? error})> addAccount({
     required String host,
     required int port,
     required String username,
@@ -298,7 +305,11 @@ class BridgeService {
         return result;
       }
     }
-    return (success: false, error: 'Account management requires the hub');
+    return (
+      success: false,
+      apiKey: '',
+      error: 'Account management requires the hub',
+    );
   }
 
   static Future<({bool success, String? error})> removeAccount({
@@ -379,6 +390,7 @@ class BridgeService {
       int refreshExpiresIn,
       String username,
       String label,
+      String apiKey,
       String? error,
     })
   >
@@ -398,6 +410,7 @@ class BridgeService {
         refreshExpiresIn: 0,
         username: username,
         label: '',
+        apiKey: '',
         error: 'Stored sign-in is not available in the browser',
       );
     }
@@ -419,6 +432,7 @@ class BridgeService {
       refreshExpiresIn: 0,
       username: username,
       label: '',
+      apiKey: '',
       error: 'Stored sign-in is unavailable',
     );
   }
@@ -492,6 +506,17 @@ class BridgeService {
 
   static String getDownloadUrl(String id) => impl.getDownloadUrl(id);
 
+  static List<Tuple2<String, String>>? _headersForUrl(String? url) {
+    if (url == null || url.isEmpty) return null;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+    final headers = http_impl.HttpTransport.headersFor(uri);
+    if (headers.isEmpty) return null;
+    return [
+      for (final entry in headers.entries) Tuple2(entry.key, entry.value),
+    ];
+  }
+
   static Future<List<String>?> addDownload({
     String? url,
     required String dest,
@@ -513,6 +538,7 @@ class BridgeService {
     userAgent: userAgent,
     referer: referer,
     category: category,
+    headers: _headersForUrl(url),
   );
 
   static Future<bool> pauseDownload(String id) => impl.pauseDownload(id);
@@ -546,6 +572,7 @@ class BridgeService {
     cookie: cookie,
     userAgent: userAgent,
     referer: referer,
+    headers: _headersForUrl(url),
   );
 
   static Future<YtdlQueryOutput?> queryYtdl({

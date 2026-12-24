@@ -32,6 +32,7 @@ use axum::{
     routing::{get, post},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
+use nadeko_core::redacted::Redacted;
 use nadeko_server::auth::AuthBackend;
 use serde::Deserialize;
 use time::Duration;
@@ -65,7 +66,8 @@ pub fn get_router(state: SharedState) -> Router<SharedState> {
 #[derive(Deserialize, ToSchema)]
 pub struct AuthQuery {
     pub username: String,
-    pub password: String,
+    #[schema(value_type = String)]
+    pub password: Redacted<String>,
 }
 
 #[utoipa::path(
@@ -86,7 +88,7 @@ pub async fn auth_login(
     let valid = state
         .auth
         .backend()
-        .verify_credentials(&auth.username, &auth.password)
+        .verify_credentials(&auth.username, auth.password.expose())
         .await
         .map(|principal| principal.is_some())
         .unwrap_or(false);

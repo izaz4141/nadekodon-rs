@@ -51,7 +51,7 @@ pub struct DownloadFilePath {
     get,
     path = "/api/nadeko/download/file/{id}",
     tags = ["nadeko.download"],
-    security(("ApiKeyAuth" = [])),
+    security(("ApiKeyAuth" = []), ("LaxCookieAuth" = [])),
     params(DownloadFilePath),
     responses(
         (status = 200, description = "File downloaded", body = Vec<u8>),

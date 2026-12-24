@@ -21,6 +21,7 @@ pub use pause::handle_pause_download;
 pub use resume::*;
 pub use update_url::*;
 
+use crate::utils::security::check_auth_lax;
 use crate::utils::server::SharedState;
 use axum::middleware;
 use axum::{
@@ -30,7 +31,7 @@ use axum::{
 use nadeko_server::auth::check_api_key;
 
 pub fn create_download_router(state: SharedState) -> Router<SharedState> {
-    Router::new()
+    let protected = Router::new()
         .route("/list", post(handle_get_download_list))
         .route("/list/stream", post(handle_get_download_list_stream))
         .route("/details/{id}", get(handle_get_download_details))
@@ -40,7 +41,6 @@ pub fn create_download_router(state: SharedState) -> Router<SharedState> {
         .route("/cancel", post(handle_cancel_download))
         .route("/delete", post(handle_delete_download))
         .route("/update-url", post(handle_update_url))
-        .route("/file/{id}", get(handle_download_file))
         .route(
             "/categories",
             get(handle_get_categories).post(handle_update_categories),
@@ -48,5 +48,14 @@ pub fn create_download_router(state: SharedState) -> Router<SharedState> {
         .layer(middleware::from_fn_with_state(
             state.auth.clone(),
             check_api_key,
-        ))
+        ));
+
+    let lax = Router::new()
+        .route("/file/{id}", get(handle_download_file))
+        .layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            check_auth_lax,
+        ));
+
+    protected.merge(lax)
 }

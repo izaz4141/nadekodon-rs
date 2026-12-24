@@ -1,3 +1,4 @@
+use nadeko_core::redacted::Redacted;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -5,9 +6,13 @@ use utoipa::ToSchema;
 pub struct QueryUrlRequest {
     pub id: String,
     pub url: String,
-    pub cookie: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub cookie: Option<Redacted<String>>,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<(String, String)>>)]
+    pub headers: Option<Vec<(String, Redacted<String>)>>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -86,10 +91,14 @@ pub struct DoDownloadRequest {
     pub video_format: Option<YtdlFormat>,
     pub audio_format: Option<YtdlFormat>,
     pub is_ytdl: bool,
-    pub cookie: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub cookie: Option<Redacted<String>>,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
     pub category: Option<String>,
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<(String, String)>>)]
+    pub headers: Option<Vec<(String, Redacted<String>)>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -239,7 +248,8 @@ pub struct AddDownloadRequest {
     pub url: String,
     pub filename: Option<String>,
     pub user_agent: Option<String>,
-    pub cookie: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub cookie: Option<Redacted<String>>,
     pub referer: Option<String>,
 }
 
@@ -280,10 +290,13 @@ pub struct CategoryDisplay {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AuthResponse {
-    pub access_token: String,
-    pub csrf_token: String,
+    #[schema(value_type = String)]
+    pub access_token: Redacted<String>,
+    #[schema(value_type = String)]
+    pub csrf_token: Redacted<String>,
     pub expires_in: u64,
-    pub refresh_token: String,
+    #[schema(value_type = String)]
+    pub refresh_token: Redacted<String>,
     pub refresh_expires_in: u64,
 }
 
@@ -331,4 +344,166 @@ pub struct VersionInfo {
     pub release_notes: String,
     pub published_at: String,
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AddDownloadRequest, AuthResponse, DoDownloadRequest, QueryUrlRequest};
+    use nadeko_core::redacted::Redacted;
+
+    fn auth_response() -> AuthResponse {
+        AuthResponse {
+            access_token: Redacted::new("access-s3cret".to_string()),
+            csrf_token: Redacted::new("csrf-s3cret".to_string()),
+            expires_in: 900,
+            refresh_token: Redacted::new("refresh-s3cret".to_string()),
+            refresh_expires_in: 1209600,
+        }
+    }
+
+    fn query_request() -> QueryUrlRequest {
+        QueryUrlRequest {
+            id: "req".to_string(),
+            url: "https://example.com/file".to_string(),
+            cookie: Some(Redacted::new("cookie-s3cret".to_string())),
+            user_agent: None,
+            referer: None,
+            headers: Some(vec![(
+                "Authorization".to_string(),
+                Redacted::new("Bearer header-s3cret".to_string()),
+            )]),
+        }
+    }
+
+    fn download_request() -> DoDownloadRequest {
+        DoDownloadRequest {
+            id: "req".to_string(),
+            url: Some("https://example.com/file".to_string()),
+            dest: "/tmp".to_string(),
+            video_format: None,
+            audio_format: None,
+            is_ytdl: false,
+            cookie: Some(Redacted::new("cookie-s3cret".to_string())),
+            user_agent: None,
+            referer: None,
+            category: None,
+            headers: Some(vec![(
+                "X-API-Key".to_string(),
+                Redacted::new("api-header-s3cret".to_string()),
+            )]),
+        }
+    }
+
+    fn add_download_request() -> AddDownloadRequest {
+        AddDownloadRequest {
+            id: "req".to_string(),
+            url: "https://example.com/file".to_string(),
+            filename: None,
+            user_agent: None,
+            cookie: Some(Redacted::new("add-cookie-s3cret".to_string())),
+            referer: None,
+        }
+    }
+
+    #[test]
+    fn auth_response_debug_redacts_tokens() {
+        let debug = format!("{:?}", auth_response());
+
+        assert!(!debug.contains("access-s3cret"));
+        assert!(!debug.contains("csrf-s3cret"));
+        assert!(!debug.contains("refresh-s3cret"));
+        assert!(debug.contains("Redacted(<redacted>)"));
+    }
+
+    #[test]
+    fn auth_response_serialises_tokens_as_strings() {
+        let json = serde_json::to_value(auth_response()).ok();
+
+        assert!(matches!(
+            json,
+            Some(value)
+                if value.get("access_token").and_then(|v| v.as_str()) == Some("access-s3cret")
+                    && value.get("csrf_token").and_then(|v| v.as_str()) == Some("csrf-s3cret")
+                    && value.get("refresh_token").and_then(|v| v.as_str())
+                        == Some("refresh-s3cret")
+        ));
+    }
+
+    #[test]
+    fn download_request_debug_redacts_credentials() {
+        let debug = format!(
+            "{:?} {:?} {:?}",
+            query_request(),
+            download_request(),
+            add_download_request()
+        );
+
+        assert!(!debug.contains("cookie-s3cret"));
+        assert!(!debug.contains("add-cookie-s3cret"));
+        assert!(!debug.contains("header-s3cret"));
+        assert!(!debug.contains("api-header-s3cret"));
+        assert!(debug.contains("Redacted(<redacted>)"));
+    }
+
+    #[test]
+    fn download_requests_deserialise_secret_fields() {
+        let query = serde_json::from_value::<QueryUrlRequest>(serde_json::json!({
+            "id": "req",
+            "url": "https://example.com/file",
+            "cookie": "cookie-s3cret",
+            "user_agent": null,
+            "referer": null,
+            "headers": [["Authorization", "Bearer header-s3cret"]],
+        }));
+        let download = serde_json::from_value::<DoDownloadRequest>(serde_json::json!({
+            "id": "req",
+            "url": "https://example.com/file",
+            "dest": "/tmp",
+            "video_format": null,
+            "audio_format": null,
+            "is_ytdl": false,
+            "cookie": "cookie-s3cret",
+            "user_agent": null,
+            "referer": null,
+            "category": null,
+            "headers": [["X-API-Key", "api-header-s3cret"]],
+        }));
+        let add = serde_json::from_value::<AddDownloadRequest>(serde_json::json!({
+            "id": "req",
+            "url": "https://example.com/file",
+            "filename": null,
+            "user_agent": null,
+            "cookie": "add-cookie-s3cret",
+            "referer": null,
+        }));
+
+        assert!(matches!(
+            query,
+            Ok(value)
+                if value.cookie.as_ref().map(|v| v.expose().as_str()) == Some("cookie-s3cret")
+                    && value
+                        .headers
+                        .as_ref()
+                        .and_then(|headers| headers.first())
+                        .map(|(_, value)| value.expose().as_str())
+                        == Some("Bearer header-s3cret")
+        ));
+        assert!(matches!(
+            download,
+            Ok(value)
+                if value.cookie.as_ref().map(|v| v.expose().as_str()) == Some("cookie-s3cret")
+                    && value
+                        .headers
+                        .as_ref()
+                        .and_then(|headers| headers.first())
+                        .map(|(_, value)| value.expose().as_str())
+                        == Some("api-header-s3cret")
+        ));
+        assert!(matches!(
+            add,
+            Ok(value)
+                if value.cookie.as_ref().map(|v| v.expose().as_str())
+                    == Some("add-cookie-s3cret")
+        ));
+    }
 }

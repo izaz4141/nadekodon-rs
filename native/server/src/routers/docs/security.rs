@@ -18,7 +18,15 @@ impl Modify for SecurityModifier {
             "ApiKeyAuth",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "X-API-Key",
-                "API key authentication. Accepts X-API-Key header",
+                "API key authentication via X-API-Key header. Private and lax-auth routes also accept the JWT session cookie with a matching X-CSRF-TOKEN header.",
+            ))),
+        );
+
+        components.add_security_scheme(
+            "LaxCookieAuth",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "nadekodon_jwt",
+                "JWT session cookie. Lax-auth endpoints accept the cookie alone; all other private routes require X-CSRF-TOKEN as well.",
             ))),
         );
 

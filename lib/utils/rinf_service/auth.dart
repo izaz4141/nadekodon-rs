@@ -42,6 +42,7 @@ mixin AuthRinfApi {
       int refreshExpiresIn,
       String username,
       String label,
+      String apiKey,
       String? error,
     })
   >
@@ -72,6 +73,7 @@ mixin AuthRinfApi {
         refreshExpiresIn: 0,
         username: username,
         label: '',
+        apiKey: '',
         error: 'hub did not respond',
       );
     }
@@ -85,6 +87,7 @@ mixin AuthRinfApi {
       refreshExpiresIn: signal.refreshExpiresIn.toInt(),
       username: signal.username,
       label: signal.label,
+      apiKey: signal.apiKey,
       error: signal.error,
     );
   }
@@ -115,7 +118,7 @@ mixin AuthRinfApi {
     return (success: signal.success, error: signal.error);
   }
 
-  Future<({bool success, String? error})> addAccountSignal({
+  Future<({bool success, String apiKey, String? error})> addAccountSignal({
     required String host,
     required int port,
     required String username,
@@ -138,9 +141,13 @@ mixin AuthRinfApi {
       ).sendSignalToRust(),
     );
     if (signal == null) {
-      return (success: false, error: 'hub did not respond');
+      return (success: false, apiKey: '', error: 'hub did not respond');
     }
-    return (success: signal.success, error: signal.error);
+    return (
+      success: signal.success,
+      apiKey: signal.apiKey,
+      error: signal.error,
+    );
   }
 
   Future<({bool success, String? error})> removeAccountSignal({

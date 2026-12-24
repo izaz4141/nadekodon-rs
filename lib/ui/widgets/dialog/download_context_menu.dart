@@ -192,12 +192,7 @@ Future<void> showDownloadContextMenu(
       if (kIsWeb) {
         await launchUrl(Uri.parse(url));
       } else {
-        await showAddDownloadDialog(
-          context,
-          initialUrl: url,
-          cookie: BridgeService.sessionCookieHeader,
-          forceLocal: true,
-        );
+        await showAddDownloadDialog(context, initialUrl: url, forceLocal: true);
       }
       break;
   }

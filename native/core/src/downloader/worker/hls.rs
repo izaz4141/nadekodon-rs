@@ -70,7 +70,12 @@ impl DownloadWorker {
         dest: &std::path::Path,
         progress: Arc<AtomicU64>,
     ) -> Result<()> {
-        let playlist_content = client.get(url).send().await?.text().await?;
+        let playlist_content = self
+            .apply_request_headers(client.get(url))?
+            .send()
+            .await?
+            .text()
+            .await?;
 
         let base_url = {
             let mut url_parts = url.split('/').collect::<Vec<_>>();
@@ -139,7 +144,11 @@ impl DownloadWorker {
                     }
                 };
 
-                let resp = match client.get(segment_url).send().await {
+                let resp = match self
+                    .apply_request_headers(client.get(segment_url))?
+                    .send()
+                    .await
+                {
                     Ok(r) => match r.error_for_status() {
                         Ok(v) => v,
                         Err(e) => {

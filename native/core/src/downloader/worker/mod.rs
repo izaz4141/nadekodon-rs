@@ -7,6 +7,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+use nadeko_core::redacted::Redacted;
+
 use crate::utils::types::{DMSettings, DownloadInfo, WorkerEvent};
 use librqbit::Session;
 
@@ -41,9 +43,39 @@ pub struct DownloadWorker {
     handles: Mutex<Vec<JoinHandle<anyhow::Result<()>>>>,
     part_progress: RwLock<Vec<Arc<AtomicU64>>>,
     pub event_tx: mpsc::Sender<WorkerEvent>,
-    cookie: Option<String>,
+    cookie: Option<Redacted<String>>,
     user_agent: Option<String>,
+    headers: Option<Vec<(String, Redacted<String>)>>,
     dm: std::sync::Weak<DownloadManager>,
+}
+
+impl DownloadWorker {
+    pub(crate) fn apply_request_headers(
+        &self,
+        mut builder: reqwest::RequestBuilder,
+    ) -> anyhow::Result<reqwest::RequestBuilder> {
+        if let Some(cookie) = &self.cookie {
+            builder = builder.header(
+                reqwest::header::COOKIE,
+                reqwest::header::HeaderValue::from_str(cookie.expose())?,
+            );
+        }
+        if let Some(headers) = &self.headers {
+            for (name, value) in headers {
+                builder = builder.header(
+                    reqwest::header::HeaderName::from_bytes(name.as_bytes())?,
+                    reqwest::header::HeaderValue::from_str(value.expose())?,
+                );
+            }
+        }
+        if let Some(ua) = &self.user_agent {
+            builder = builder.header(
+                reqwest::header::USER_AGENT,
+                reqwest::header::HeaderValue::from_str(ua)?,
+            );
+        }
+        Ok(builder)
+    }
 }
 
 impl std::fmt::Debug for DownloadWorker {

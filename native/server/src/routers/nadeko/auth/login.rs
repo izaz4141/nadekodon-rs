@@ -121,10 +121,10 @@ pub async fn handle_login(
     (
         jar,
         axum::Json(AuthResponse {
-            access_token: session.access_token.into_inner(),
-            csrf_token: session.csrf_token.into_inner(),
+            access_token: session.access_token,
+            csrf_token: session.csrf_token,
             expires_in: session.expires_in,
-            refresh_token: session.refresh_token.into_inner(),
+            refresh_token: session.refresh_token,
             refresh_expires_in: session.refresh_expires_in,
         }),
     )

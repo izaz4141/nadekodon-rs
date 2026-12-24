@@ -1,5 +1,6 @@
 use crate::utils::server::SharedState;
 use axum::{Json, extract::State};
+use nadeko_core::redacted::Redacted;
 use serde::Serialize;
 use std::collections::HashMap;
 use utoipa::ToSchema;
@@ -29,7 +30,8 @@ pub struct PreferencesResponse {
     pub mail_notification_ssl_enabled: bool,
     pub mail_notification_auth_enabled: bool,
     pub mail_notification_username: String,
-    pub mail_notification_password: String,
+    #[schema(value_type = String)]
+    pub mail_notification_password: Redacted<String>,
     pub autorun_enabled: bool,
     pub autorun_program: String,
     pub queueing_enabled: bool,
@@ -77,7 +79,8 @@ pub struct PreferencesResponse {
     pub proxy_peer_connections: bool,
     pub proxy_auth_enabled: bool,
     pub proxy_username: String,
-    pub proxy_password: String,
+    #[schema(value_type = String)]
+    pub proxy_password: Redacted<String>,
     pub proxy_torrents_only: bool,
     pub ip_filter_enabled: bool,
     pub ip_filter_path: String,
@@ -107,7 +110,8 @@ pub struct PreferencesResponse {
     pub dyndns_enabled: bool,
     pub dyndns_service: i32,
     pub dyndns_username: String,
-    pub dyndns_password: String,
+    #[schema(value_type = String)]
+    pub dyndns_password: Redacted<String>,
     pub dyndns_domain: String,
     pub rss_refresh_interval: i32,
     pub rss_max_articles_per_feed: i32,
@@ -118,7 +122,8 @@ pub struct PreferencesResponse {
     pub add_trackers_enabled: bool,
     pub add_trackers: String,
     pub web_ui_use_custom_http_headers_enabled: bool,
-    pub web_ui_custom_http_headers: String,
+    #[schema(value_type = String)]
+    pub web_ui_custom_http_headers: Redacted<String>,
     pub max_seeding_time_enabled: bool,
     pub max_seeding_time: i32,
     pub announce_ip: String,
@@ -215,7 +220,7 @@ pub async fn app_preferences(State(state): State<SharedState>) -> Json<Preferenc
         mail_notification_ssl_enabled: false,
         mail_notification_auth_enabled: false,
         mail_notification_username: String::new(),
-        mail_notification_password: String::new(),
+        mail_notification_password: String::new().into(),
         autorun_enabled: false,
         autorun_program: String::new(),
         queueing_enabled: true,
@@ -263,7 +268,7 @@ pub async fn app_preferences(State(state): State<SharedState>) -> Json<Preferenc
         proxy_peer_connections: false,
         proxy_auth_enabled: false,
         proxy_username: String::new(),
-        proxy_password: String::new(),
+        proxy_password: String::new().into(),
         proxy_torrents_only: false,
         ip_filter_enabled: false,
         ip_filter_path: String::new(),
@@ -293,7 +298,7 @@ pub async fn app_preferences(State(state): State<SharedState>) -> Json<Preferenc
         dyndns_enabled: false,
         dyndns_service: 0,
         dyndns_username: String::new(),
-        dyndns_password: String::new(),
+        dyndns_password: String::new().into(),
         dyndns_domain: String::new(),
         rss_refresh_interval: 0,
         rss_max_articles_per_feed: 500,
@@ -304,7 +309,7 @@ pub async fn app_preferences(State(state): State<SharedState>) -> Json<Preferenc
         add_trackers_enabled: false,
         add_trackers: String::new(),
         web_ui_use_custom_http_headers_enabled: false,
-        web_ui_custom_http_headers: String::new(),
+        web_ui_custom_http_headers: String::new().into(),
         max_seeding_time_enabled: false,
         max_seeding_time: settings.seeding_time as i32,
         announce_ip: String::new(),

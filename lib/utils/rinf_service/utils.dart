@@ -1,3 +1,5 @@
+import 'package:tuple/tuple.dart';
+
 import 'package:nadekodon/src/bindings/bindings.dart';
 import 'package:nadekodon/utils/platform_service.dart';
 import 'package:nadekodon/utils/ytdlp_android.dart';
@@ -11,6 +13,7 @@ mixin UtilsRinfApi {
     String? cookie,
     String? userAgent,
     String? referer,
+    List<Tuple2<String, String>>? headers,
   }) async {
     final requestId = id ?? newSignalId();
     return awaitRustPush<UrlQueryOutput>(
@@ -22,6 +25,7 @@ mixin UtilsRinfApi {
         cookie: cookie,
         userAgent: userAgent,
         referer: referer,
+        headers: headers,
       ).sendSignalToRust(),
     );
   }

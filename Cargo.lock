@@ -2481,7 +2481,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "nadeko-core"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.16#c2779bd94844f46db405bf578fb4e803a891b412"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.17#0e26660c64ff654d78ea80a1ff9b506cf818353f"
 dependencies = [
  "aes",
  "aes-gcm-siv",
@@ -2515,7 +2515,7 @@ dependencies = [
 [[package]]
 name = "nadeko-server"
 version = "0.1.0"
-source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.16#c2779bd94844f46db405bf578fb4e803a891b412"
+source = "git+https://github.com/izaz4141/nadeko-rs?tag=v0.0.17#0e26660c64ff654d78ea80a1ff9b506cf818353f"
 dependencies = [
  "anyhow",
  "axum",
@@ -2601,6 +2601,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tower",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",

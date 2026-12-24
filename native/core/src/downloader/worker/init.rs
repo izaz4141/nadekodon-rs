@@ -1,4 +1,5 @@
 use anyhow::Result;
+use nadeko_core::redacted::Redacted;
 use std::{
     path::PathBuf,
     sync::{
@@ -25,10 +26,11 @@ impl DownloadWorker {
         dest: PathBuf,
         event_tx: mpsc::Sender<WorkerEvent>,
         torrent_session: Arc<tokio::sync::RwLock<Option<Arc<Session>>>>,
-        cookie: Option<String>,
+        cookie: Option<Redacted<String>>,
         user_agent: Option<String>,
         referer: Option<String>,
         category: Option<String>,
+        headers: Option<Vec<(String, Redacted<String>)>>,
         dm: std::sync::Weak<DownloadManager>,
     ) -> Result<Arc<Self>, &'static str> {
         let speed_limit = settings.read().await.speed_limit;
@@ -90,6 +92,7 @@ impl DownloadWorker {
             torrent_session,
             cookie,
             user_agent,
+            headers,
             dm,
         });
 
@@ -160,6 +163,7 @@ impl DownloadWorker {
             torrent_session,
             cookie: None,
             user_agent: None,
+            headers: None,
             dm,
         });
 

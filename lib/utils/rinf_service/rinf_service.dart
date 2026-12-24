@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:nadekodon/src/bindings/bindings.dart';
 import 'package:nadekodon/utils/api_service/api_service.dart';
 import 'package:nadekodon/utils/bridge/contract.dart';
@@ -120,5 +122,6 @@ class RinfApiService
   String getDownloadUrl(String id) => _http.getDownloadUrl(id);
 
   @override
-  String wrapImageUrl(String externalUrl) => _http.wrapImageUrl(externalUrl);
+  Future<Uint8List?> fetchImage(String externalUrl) =>
+      _http.fetchImage(externalUrl);
 }

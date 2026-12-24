@@ -1,4 +1,5 @@
 use anyhow::Result;
+use nadeko_core::redacted::Redacted;
 use std::{
     path::{Component, PathBuf},
     sync::Arc,
@@ -39,10 +40,11 @@ impl DownloadManager {
         self: &Arc<Self>,
         url: String,
         dest: PathBuf,
-        cookie: Option<String>,
+        cookie: Option<Redacted<String>>,
         user_agent: Option<String>,
         referer: Option<String>,
         category: Option<String>,
+        headers: Option<Vec<(String, Redacted<String>)>>,
     ) -> Result<Uuid> {
         if dest.components().any(|c| matches!(c, Component::ParentDir)) {
             record_download_operation("internal", "add", DownloadOperationOutcome::Error);
@@ -64,6 +66,7 @@ impl DownloadManager {
             user_agent,
             referer,
             category,
+            headers,
             std::sync::Arc::downgrade(self),
         )
         .await

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme, LogLevel, log;
+import 'package:nadeko_ui/nadeko_ui.dart' show AppTheme;
 
+import 'package:nadekodon/ui/widgets/components/authenticated_image.dart';
 import 'package:nadekodon/utils/helper.dart';
 import 'package:nadekodon/utils/bridge_service.dart';
 import 'package:nadekodon/ui/widgets/components/dir_choose.dart';
@@ -78,18 +79,15 @@ class _YtdlpView extends State<YtdlpView> {
     final colors = Theme.of(context).colorScheme;
     final isDesktop = AppTheme.isDesktop(context);
 
-    Widget buildThumbnail() => Image.network(
-      BridgeService.wrapImageUrl(item.thumbnail!),
+    Widget buildThumbnail() => AuthenticatedImage(
+      url: item.thumbnail!,
       fit: BoxFit.contain,
-      errorBuilder: (context, error, stackTrace) {
-        log("Error fetching image $error", level: LogLevel.error);
-        return Container(
-          color: colors.surfaceContainerHighest,
-          child: Center(
-            child: Icon(Icons.broken_image, color: colors.onSurfaceVariant),
-          ),
-        );
-      },
+      errorBuilder: (context) => Container(
+        color: colors.surfaceContainerHighest,
+        child: Center(
+          child: Icon(Icons.broken_image, color: colors.onSurfaceVariant),
+        ),
+      ),
     );
 
     Widget buildSelectors() => Column(

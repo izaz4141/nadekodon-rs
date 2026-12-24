@@ -4,6 +4,7 @@ use futures_util::stream;
 use http_body_util::BodyExt;
 use librqbit::AddTorrent;
 use multer::Multipart;
+use nadeko_core::redacted::Redacted;
 use nadeko_core::url::resolve_torrent_info;
 use nadekodon_core::utils::logger;
 use serde::Serialize;
@@ -28,7 +29,8 @@ pub struct TorrentsAddMultipart {
     pub urls: Vec<String>,
     pub torrents: Vec<Vec<u8>>,
     pub save_path: Option<String>,
-    pub cookie: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub cookie: Option<Redacted<String>>,
     pub category: Option<String>,
     pub tags: Option<String>,
     pub skip_checking: Option<bool>,
@@ -139,7 +141,7 @@ fn parse_urlencoded_body(body: &str) -> TorrentsAddMultipart {
         urls,
         torrents: Vec::new(),
         save_path,
-        cookie,
+        cookie: cookie.map(Into::into),
         category,
         tags,
         skip_checking,
@@ -260,7 +262,7 @@ impl TorrentsAddMultipart {
                     result.save_path = field.text().await.ok();
                 }
                 "cookie" => {
-                    result.cookie = field.text().await.ok();
+                    result.cookie = field.text().await.ok().map(Into::into);
                 }
                 "category" => {
                     result.category = field.text().await.ok();
@@ -453,7 +455,8 @@ pub async fn torrents_add(
         let url_info = match nadeko_core::url::get_url_info(
             state.context.client().clone(),
             &url,
-            cookie.clone(),
+            cookie.as_ref().map(|value| value.expose().clone()),
+            None,
             None,
             None,
         )
@@ -481,6 +484,7 @@ pub async fn torrents_add(
                 None,
                 None,
                 category.clone(),
+                None,
             )
             .await
         {
@@ -527,6 +531,7 @@ pub async fn torrents_add(
                 None,
                 None,
                 category.clone(),
+                None,
             )
             .await
         {

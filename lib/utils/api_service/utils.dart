@@ -1,6 +1,9 @@
 import 'package:nadeko_ui/nadeko_ui.dart' show LogLevel, log;
 
 import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:tuple/tuple.dart';
 
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 
@@ -13,6 +16,7 @@ mixin UtilsHttpApi {
     String? cookie,
     String? userAgent,
     String? referer,
+    List<Tuple2<String, String>>? headers,
   }) async {
     try {
       final requestId = id ?? newSignalId();
@@ -22,6 +26,10 @@ mixin UtilsHttpApi {
         'cookie': cookie,
         'user_agent': userAgent,
         'referer': referer,
+        if (headers != null)
+          'headers': [
+            for (final header in headers) [header.item1, header.item2],
+          ],
       };
 
       final response = await HttpTransport.post(
@@ -165,6 +173,6 @@ mixin UtilsHttpApi {
     );
   }
 
-  String wrapImageUrl(String externalUrl) =>
-      HttpTransport.wrapImageUrl(externalUrl);
+  Future<Uint8List?> fetchImage(String externalUrl) =>
+      HttpTransport.fetchImage(externalUrl);
 }

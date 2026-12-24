@@ -1,13 +1,15 @@
+use crate::secret;
 use rinf::{DartSignal, RustSignal, SignalPiece};
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, DartSignal)]
+#[derive(Debug, Deserialize, DartSignal)]
 pub struct QueryUrlRequest {
     pub id: String,
     pub url: String,
-    pub cookie: Option<String>,
+    pub cookie: Option<secret::String>,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
+    pub headers: Option<Vec<(String, secret::String)>>,
 }
 
 #[derive(Serialize, RustSignal)]
@@ -22,7 +24,7 @@ pub struct QueryUrlResponse {
     pub error: bool,
 }
 
-#[derive(Deserialize, DartSignal)]
+#[derive(Debug, Deserialize, DartSignal)]
 pub struct DoDownloadRequest {
     pub id: String,
     pub url: Option<String>,
@@ -30,13 +32,14 @@ pub struct DoDownloadRequest {
     pub video_format: Option<YtdlFormat>,
     pub audio_format: Option<YtdlFormat>,
     pub is_ytdl: bool,
-    pub cookie: Option<String>,
+    pub cookie: Option<secret::String>,
     pub user_agent: Option<String>,
     pub referer: Option<String>,
     pub category: Option<String>,
+    pub headers: Option<Vec<(String, secret::String)>>,
 }
 
-#[derive(Serialize, Deserialize, SignalPiece)]
+#[derive(Debug, Serialize, Deserialize, SignalPiece)]
 pub struct YtdlFormat {
     pub format_id: String,
     pub ext: String,
@@ -183,13 +186,13 @@ pub struct UpdateDownloadUrlResponse {
     pub success: bool,
 }
 
-#[derive(Serialize, RustSignal)]
+#[derive(Debug, Serialize, RustSignal)]
 pub struct AddDownloadRequest {
     pub id: String,
     pub url: String,
     pub filename: Option<String>,
     pub user_agent: Option<String>,
-    pub cookie: Option<String>,
+    pub cookie: Option<secret::String>,
     pub referer: Option<String>,
 }
 
@@ -227,4 +230,113 @@ pub struct FfmpegResult {
     pub id: String,
     pub success: bool,
     pub log: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AddDownloadRequest, DoDownloadRequest, QueryUrlRequest};
+
+    fn query_request() -> QueryUrlRequest {
+        QueryUrlRequest {
+            id: "req".to_string(),
+            url: "https://example.com/file".to_string(),
+            cookie: Some("cookie-s3cret".into()),
+            user_agent: None,
+            referer: None,
+            headers: Some(vec![(
+                "Authorization".to_string(),
+                "Bearer header-s3cret".into(),
+            )]),
+        }
+    }
+
+    fn download_request() -> DoDownloadRequest {
+        DoDownloadRequest {
+            id: "req".to_string(),
+            url: Some("https://example.com/file".to_string()),
+            dest: "/tmp".to_string(),
+            video_format: None,
+            audio_format: None,
+            is_ytdl: false,
+            cookie: Some("cookie-s3cret".into()),
+            user_agent: None,
+            referer: None,
+            category: None,
+            headers: Some(vec![("X-API-Key".to_string(), "api-header-s3cret".into())]),
+        }
+    }
+
+    fn add_download_request() -> AddDownloadRequest {
+        AddDownloadRequest {
+            id: "req".to_string(),
+            url: "https://example.com/file".to_string(),
+            filename: None,
+            user_agent: None,
+            cookie: Some("add-cookie-s3cret".into()),
+            referer: None,
+        }
+    }
+
+    #[test]
+    fn download_requests_debug_redacts_credentials() {
+        let debug = format!(
+            "{:?} {:?} {:?}",
+            query_request(),
+            download_request(),
+            add_download_request()
+        );
+
+        assert!(!debug.contains("cookie-s3cret"));
+        assert!(!debug.contains("add-cookie-s3cret"));
+        assert!(!debug.contains("header-s3cret"));
+        assert!(!debug.contains("api-header-s3cret"));
+        assert!(debug.contains("Redacted(<redacted>)"));
+    }
+
+    #[test]
+    fn download_requests_deserialise_secret_fields() {
+        let query = serde_json::from_value::<QueryUrlRequest>(serde_json::json!({
+            "id": "req",
+            "url": "https://example.com/file",
+            "cookie": "cookie-s3cret",
+            "user_agent": null,
+            "referer": null,
+            "headers": [["Authorization", "Bearer header-s3cret"]],
+        }));
+        let download = serde_json::from_value::<DoDownloadRequest>(serde_json::json!({
+            "id": "req",
+            "url": "https://example.com/file",
+            "dest": "/tmp",
+            "video_format": null,
+            "audio_format": null,
+            "is_ytdl": false,
+            "cookie": "cookie-s3cret",
+            "user_agent": null,
+            "referer": null,
+            "category": null,
+            "headers": [["X-API-Key", "api-header-s3cret"]],
+        }));
+        assert!(matches!(
+            query,
+            Ok(value)
+                if value.cookie.as_ref().map(|v| v.as_str()) == Some("cookie-s3cret")
+                    && value
+                        .headers
+                        .as_ref()
+                        .and_then(|headers| headers.first())
+                        .map(|(_, value)| value.as_str())
+                        == Some("Bearer header-s3cret")
+        ));
+        assert!(matches!(
+            download,
+            Ok(value)
+                if value.cookie.as_ref().map(|v| v.as_str()) == Some("cookie-s3cret")
+                    && value
+                        .headers
+                        .as_ref()
+                        .and_then(|headers| headers.first())
+                        .map(|(_, value)| value.as_str())
+                        == Some("api-header-s3cret")
+        ));
+    }
 }

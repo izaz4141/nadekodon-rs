@@ -51,6 +51,7 @@ pub struct SignInStoredAccountResult {
     pub refresh_expires_in: u64,
     pub username: String,
     pub label: String,
+    pub api_key: secret::String,
     pub error: Option<String>,
 }
 
@@ -86,6 +87,7 @@ pub struct AddAccountRequest {
 pub struct AddAccountResponse {
     pub id: String,
     pub success: bool,
+    pub api_key: secret::String,
     pub error: Option<String>,
 }
 
@@ -187,6 +189,7 @@ mod tests {
             refresh_expires_in: 1209600,
             username: "alice".to_string(),
             label: "Local".to_string(),
+            api_key: "api-s3cret".into(),
             error: None,
         }
     }

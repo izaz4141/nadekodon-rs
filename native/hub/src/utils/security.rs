@@ -22,14 +22,14 @@ use crate::utils::{logger, master_key_or_log};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct SessionTokens {
-    access_token: String,
-    csrf_token: String,
+    access_token: secret::String,
+    csrf_token: secret::String,
     #[serde(default)]
     expires_in: u64,
     #[serde(default)]
-    refresh_token: String,
+    refresh_token: secret::String,
     #[serde(default)]
     refresh_expires_in: u64,
     #[serde(default)]
@@ -97,8 +97,9 @@ fn password_matches(stored: &str, supplied: &str) -> bool {
     }
 }
 
+#[derive(Debug)]
 struct StoredAccount {
-    api_key: String,
+    api_key: secret::String,
     username: String,
     label: String,
 }
@@ -126,13 +127,14 @@ fn find_stored_account(
         })
         .ok_or_else(|| "Saved account not found".to_string())?;
 
-    let api_key = account
+    let api_key: secret::String = account
         .get("api_key")
         .and_then(Value::as_str)
         .map(normalize_secret)
         .filter(|key| !key.is_empty())
         .ok_or_else(|| "Saved account has no stored API key".to_string())?
-        .to_string();
+        .to_string()
+        .into();
 
     let label = account
         .get("label")
@@ -172,6 +174,7 @@ fn failure(
         refresh_expires_in: 0,
         username,
         label,
+        api_key: secret::String::default(),
         error: Some(error),
     }
 }
@@ -180,6 +183,7 @@ fn simple_account_failure(id: String, error: String) -> AddAccountResponse {
     AddAccountResponse {
         id,
         success: false,
+        api_key: secret::String::default(),
         error: Some(error),
     }
 }
@@ -235,9 +239,9 @@ async fn exchange_api_key(
     parse_session_response(response, "Token exchange").await
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct ApiKeyPayload {
-    api_key: String,
+    api_key: secret::String,
 }
 
 async fn fetch_api_key(
@@ -249,8 +253,11 @@ async fn fetch_api_key(
     let response = context
         .client()
         .get(api_key_url(host, port))
-        .header("Cookie", format!("nadekodon_jwt={}", session.access_token))
-        .header("X-CSRF-TOKEN", &session.csrf_token)
+        .header(
+            "Cookie",
+            format!("nadekodon_jwt={}", session.access_token.as_str()),
+        )
+        .header("X-CSRF-TOKEN", session.csrf_token.as_str())
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
@@ -268,7 +275,7 @@ async fn fetch_api_key(
         .json::<ApiKeyPayload>()
         .await
         .map_err(|e| RemoteError::other(format!("Invalid API key response: {e}")))?;
-    let key = normalize_secret(&payload.api_key);
+    let key = normalize_secret(payload.api_key.as_str());
     if key.is_empty() || core_config::is_unusable_api_key(key) {
         return Err(RemoteError::other(
             "Server API key is unavailable".to_string(),
@@ -354,7 +361,8 @@ pub async fn handle_sign_in_stored_account(context: Arc<AppContext>) {
             }
         };
 
-        let tokens = exchange_api_key(&context, &msg.host, msg.port, &account.api_key).await;
+        let tokens =
+            exchange_api_key(&context, &msg.host, msg.port, account.api_key.as_str()).await;
         let tokens = match tokens {
             Ok(tokens) => tokens,
             Err(error) => {
@@ -375,13 +383,14 @@ pub async fn handle_sign_in_stored_account(context: Arc<AppContext>) {
             id: msg.id,
             success: true,
             unauthorized: false,
-            access_token: tokens.access_token.into(),
-            csrf_token: tokens.csrf_token.into(),
+            access_token: tokens.access_token,
+            csrf_token: tokens.csrf_token,
             expires_in: tokens.expires_in,
-            refresh_token: tokens.refresh_token.into(),
+            refresh_token: tokens.refresh_token,
             refresh_expires_in: tokens.refresh_expires_in,
             username: account.username,
             label: account.label,
+            api_key: account.api_key,
             error: None,
         }
         .send_signal_to_dart();
@@ -528,7 +537,7 @@ pub async fn handle_add_account(context: Arc<AppContext>) {
             "port": msg.port,
             "username": username,
             "label": label,
-            "api_key": api_key,
+            "api_key": api_key.clone(),
         });
         if let Some(index) = accounts.iter().position(|account| {
             account.get("host").and_then(Value::as_str) == Some(msg.host.as_str())
@@ -547,6 +556,7 @@ pub async fn handle_add_account(context: Arc<AppContext>) {
             Ok(()) => AddAccountResponse {
                 id: msg.id,
                 success: true,
+                api_key: api_key.into(),
                 error: None,
             }
             .send_signal_to_dart(),
@@ -904,7 +914,35 @@ pub async fn handle_update_account_api_key(context: Arc<AppContext>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{bare_host, base_url, token_url};
+    use super::{ApiKeyPayload, SessionTokens, StoredAccount, bare_host, base_url, token_url};
+
+    #[test]
+    fn auth_structs_debug_redacts_secrets() {
+        let session = SessionTokens {
+            access_token: "access-s3cret".into(),
+            csrf_token: "csrf-s3cret".into(),
+            expires_in: 900,
+            refresh_token: "refresh-s3cret".into(),
+            refresh_expires_in: 1209600,
+            username: "alice".to_string(),
+        };
+        let account = StoredAccount {
+            api_key: "api-s3cret".into(),
+            username: "alice".to_string(),
+            label: "Local".to_string(),
+        };
+        let payload = ApiKeyPayload {
+            api_key: "payload-s3cret".into(),
+        };
+        let debug = format!("{session:?} {account:?} {payload:?}");
+
+        assert!(!debug.contains("access-s3cret"));
+        assert!(!debug.contains("csrf-s3cret"));
+        assert!(!debug.contains("refresh-s3cret"));
+        assert!(!debug.contains("api-s3cret"));
+        assert!(!debug.contains("payload-s3cret"));
+        assert!(debug.contains("Redacted(<redacted>)"));
+    }
 
     #[test]
     fn token_url_adds_scheme_and_port_to_bare_host() {

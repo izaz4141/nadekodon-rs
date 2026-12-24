@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
+import 'package:tuple/tuple.dart';
+
 import 'package:nadekodon/utils/rinf_service/rinf_service.dart';
 import 'package:nadekodon/utils/system_service.dart';
 
@@ -75,6 +79,7 @@ abstract class ApiServiceContract {
     String? userAgent,
     String? referer,
     String? category,
+    List<Tuple2<String, String>>? headers,
   });
   Future<bool> pauseDownload(String id);
   Future<bool> resumeDownload(String id);
@@ -90,9 +95,10 @@ abstract class ApiServiceContract {
     String? cookie,
     String? userAgent,
     String? referer,
+    List<Tuple2<String, String>>? headers,
   });
   Future<YtdlQueryOutput?> queryYtdl({String? id, required String url});
-  String wrapImageUrl(String externalUrl);
+  Future<Uint8List?> fetchImage(String externalUrl);
 
   Future<String?> getCurrentVersion(String app);
   Future<VersionInfo?> getLatestVersion(
